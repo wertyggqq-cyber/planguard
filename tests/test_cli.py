@@ -6,7 +6,7 @@ from planguard import cli
 
 
 def test_can_complete_rejects_empty_plan(tmp_path, capsys):
-    plan_path = tmp_path / "PLAN.md"
+    plan_path = tmp_path / "PLAN.txt"
     plan_path.write_text("# Empty plan\n\nNo tasks yet.", encoding="utf-8")
 
     class Args:
@@ -29,7 +29,7 @@ def test_help_flag_lists_commands(capsys):
 
 
 def test_verify_flag_uses_git_changes(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
+    (tmp_path / "PLAN.txt").write_text(
         "## Stage\n- [ ] Implement feature [files: app.py]\n",
         encoding="utf-8",
     )
@@ -49,7 +49,7 @@ def test_verify_requires_git_repository(monkeypatch, capsys):
 
 
 def test_check_uses_git_when_files_are_not_provided(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
+    (tmp_path / "PLAN.txt").write_text(
         "## Stage\n- [ ] Implement feature [files: app.py]\n",
         encoding="utf-8",
     )
@@ -65,7 +65,7 @@ def test_init_creates_plan_without_overwriting(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
 
     assert cli.main(["-init"]) == 0
-    plan_path = tmp_path / "PLAN.md"
+    plan_path = tmp_path / "PLAN.txt"
     original = plan_path.read_text(encoding="utf-8")
     assert "- [ ]" in original
 
@@ -76,7 +76,7 @@ def test_init_creates_plan_without_overwriting(tmp_path, monkeypatch, capsys):
 
 def test_init_can_force_overwrite(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    plan_path = tmp_path / "PLAN.md"
+    plan_path = tmp_path / "PLAN.txt"
     plan_path.write_text("old content", encoding="utf-8")
 
     assert cli.main(["init", "--force"]) == 0
@@ -84,7 +84,7 @@ def test_init_can_force_overwrite(tmp_path, monkeypatch):
 
 
 def test_task_command_displays_task_details(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
+    (tmp_path / "PLAN.txt").write_text(
         "## Stage\n- [ ] Implement feature [files: app.py, tests/test_app.py]\n",
         encoding="utf-8",
     )
@@ -98,7 +98,7 @@ def test_task_command_displays_task_details(tmp_path, monkeypatch, capsys):
 
 def test_version_command(capsys):
     assert cli.main(["-version"]) == 0
-    assert "PlanGuard 0.2.3" in capsys.readouterr().out
+    assert "PlanGuard 0.2.4" in capsys.readouterr().out
 
 
 def test_get_git_changed_files_includes_untracked_and_deduplicates(tmp_path, monkeypatch):
@@ -141,7 +141,7 @@ def test_get_git_changed_files_handles_unborn_repository(tmp_path, monkeypatch):
 
 
 def test_can_complete_uses_git_when_files_are_not_provided(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
+    (tmp_path / "PLAN.txt").write_text(
         "## Stage\n- [ ] Implement feature [files: src/app.py]\n",
         encoding="utf-8",
     )
@@ -154,7 +154,7 @@ def test_can_complete_uses_git_when_files_are_not_provided(tmp_path, monkeypatch
 
 
 def test_verify_json_output_is_machine_readable(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
+    (tmp_path / "PLAN.txt").write_text(
         "## Stage\n- [ ] Implement feature [files: app.py]\n",
         encoding="utf-8",
     )
@@ -170,7 +170,7 @@ def test_verify_json_output_is_machine_readable(tmp_path, monkeypatch, capsys):
 
 
 def test_verify_json_reports_warning_and_strict_exit_code(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
+    (tmp_path / "PLAN.txt").write_text(
         "## Stage\n- [ ] Implement feature [files: app.py]\n",
         encoding="utf-8",
     )
@@ -201,7 +201,7 @@ def test_help_handles_legacy_windows_console_encoding(monkeypatch):
 
 
 def test_verify_nogit_scans_folder_without_git(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
+    (tmp_path / "PLAN.txt").write_text(
         "## Stage\n- [ ] Implement feature [files: app.py]\n",
         encoding="utf-8",
     )
@@ -217,11 +217,11 @@ def test_verify_nogit_scans_folder_without_git(tmp_path, monkeypatch, capsys):
     assert "app.py" in output
     assert "notes.txt" in output
     assert "ignored.py" not in output
-    assert cli.get_local_files(tmp_path, tmp_path / "PLAN.md") == ["app.py", "notes.txt"]
+    assert cli.get_local_files(tmp_path, tmp_path / "PLAN.txt") == ["app.py", "notes.txt"]
 
 
 def test_verify_nogit_uses_local_scan_even_inside_git(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
+    (tmp_path / "PLAN.txt").write_text(
         "## Stage\n- [ ] Implement feature [files: app.py]\n",
         encoding="utf-8",
     )
@@ -236,7 +236,7 @@ def test_verify_nogit_uses_local_scan_even_inside_git(tmp_path, monkeypatch, cap
 
 
 def test_can_complete_matches_absolute_plan_path(tmp_path, monkeypatch, capsys):
-    plan_path = tmp_path / "PLAN.md"
+    plan_path = tmp_path / "PLAN.txt"
     file_path = tmp_path / "app.py"
     file_path.write_text("print('hello')", encoding="utf-8")
     plan_path.write_text(
@@ -247,7 +247,7 @@ def test_can_complete_matches_absolute_plan_path(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "find_git_root", lambda: tmp_path)
 
     class Args:
-        plan = "PLAN.md"
+        plan = "PLAN.txt"
         task_id = "1.1"
         files = "app.py"
 

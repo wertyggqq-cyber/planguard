@@ -23,9 +23,9 @@ PLAN_TEMPLATE = """# Project implementation plan
 
 <!--
 Пример:
-## Этап 2: Следующий этап
-- [ ] Добавить тесты [files: tests/test_feature.py]
-- [x] Подготовить документацию [files: README.md]
+## Stage 2: Next stage
+- [ ] Add tests [files: tests/test_feature.py]
+- [x] Write documentation [files: README.md]
 -->
 """
 

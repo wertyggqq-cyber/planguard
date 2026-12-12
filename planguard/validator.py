@@ -1,9 +1,9 @@
 """
-Валидатор PlanGuard - проверяет изменения кода на соответствие плану.
+Валидатор PlanGuard — проверяет изменения файлов на соответствие плану.
 """
-from typing import List, Dict, Set, Tuple
 from dataclasses import dataclass
 from enum import Enum
+from typing import Dict, List, Tuple
 
 
 class ValidationResult(Enum):
@@ -22,129 +22,103 @@ class ValidationIssue:
 
 class PlanValidator:
     """Проверяет изменения файлов на соответствие плану."""
-    
+
     def __init__(self, plan_tasks: List[Dict]):
         """
-        plan_tasks: список задач из парсера, формат:
-        [
-            {
-                "id": "1.1",
-                "title": "Создать index.html",
-                "done": False,
-                "files": ["index.html"]
-            },
-            ...
-        ]
+        plan_tasks: задачи в формате PlanParser:
+        [{"id": "1.1", "title": "...", "done": False, "files": ["app.py"]}]
         """
-        self.tasks = plan_tasks
+        self.tasks = list(plan_tasks)
         self._build_file_task_map()
-    
-    def _build_file_task_map(self):
-        """Строит карту: файл -> список задач, где он используется."""
+
+    def _build_file_task_map(self) -> None:
+        """Строит карту: путь к файлу -> связанные с ним задачи."""
         self.file_to_tasks: Dict[str, List[Dict]] = {}
         for task in self.tasks:
             for file in task.get("files", []):
-                if file not in self.file_to_tasks:
-                    self.file_to_tasks[file] = []
-                self.file_to_tasks[file].append(task)
-    
+                self.file_to_tasks.setdefault(file, []).append(task)
+
     def validate_changes(
-        self, 
+        self,
         changed_files: List[str],
         check_unrelated: bool = True,
-        check_regression: bool = True
+        check_regression: bool = True,
     ) -> List[ValidationIssue]:
         """
-        Проверяет список измененных файлов.
-        
-        Args:
-            changed_files: список измененных файлов
-            check_unrelated: проверять файлы вне плана
-            check_regression: проверять изменения в выполненных задачах
-        
-        Returns:
-            Список проблем (пустой = всё ок)
+        Проверяет список изменённых файлов.
+
+        Файл считается потенциальной регрессией, только если все связанные
+        с ним задачи уже отмечены выполненными. Если есть открытая задача,
+        тот же файл может изменяться в рамках её выполнения.
         """
-        issues = []
-        
-        for file in changed_files:
-            # 1. Проверяем, есть ли файл в плане
-            if file not in self.file_to_tasks:
+        issues: List[ValidationIssue] = []
+        unique_files = list(dict.fromkeys(
+            file.strip() for file in changed_files if file and file.strip()
+        ))
+
+        for file in unique_files:
+            related_tasks = self.file_to_tasks.get(file)
+            if not related_tasks:
                 if check_unrelated:
                     issues.append(ValidationIssue(
                         level=ValidationResult.WARNING,
                         message=f"Файл '{file}' не указан ни в одной задаче плана",
-                        file=file
+                        file=file,
                     ))
                 continue
-            
-            # 2. Проверяем задачи, связанные с файлом
-            related_tasks = self.file_to_tasks[file]
-            has_open_task = any(not t["done"] for t in related_tasks)
-            has_done_task = any(t["done"] for t in related_tasks)
-            
-            # 3. Проверяем регрессию (изменение в выполненной задаче)
-            if check_regression and has_done_task and not has_open_task:
-                task = related_tasks[0]
+
+            if check_regression and all(task.get("done", False) for task in related_tasks):
+                completed_task = related_tasks[0]
                 issues.append(ValidationIssue(
                     level=ValidationResult.WARNING,
-                    message=f"Файл '{file}' относится к выполненной задаче #{task['id']} '{task['title']}'. Возможна регрессия!",
+                    message=(
+                        f"Файл '{file}' относится к выполненной задаче "
+                        f"#{completed_task.get('id', '?')} "
+                        f"'{completed_task.get('title', '')}'. Возможна регрессия!"
+                    ),
                     file=file,
-                    task_id=task["id"]
+                    task_id=completed_task.get("id", ""),
                 ))
-        
-        # 4. Проверяем полноту выполнения задач
-        for task in self.tasks:
-            if task["done"]:
-                continue  # Уже выполнена
-            
-            task_files = set(task.get("files", []))
-            if not task_files:
-                continue  # Нет привязанных файлов
-            
-            changed_set = set(changed_files)
-            touched_files = task_files & changed_set
-            
-            # Если тронуты файлы задачи, но не все - это не ошибка, просто инфо
-            # (пользователь может делать задачу в несколько коммитов)
-        
+
         return issues
-    
+
     def can_complete_task(self, task_id: str, changed_files: List[str]) -> Tuple[bool, str]:
         """
-        Проверяет, можно ли отметить задачу как выполненную.
-        
-        Returns:
-            (можно_завершить, причина)
+        Проверяет, присутствуют ли в списке изменений все файлы задачи.
+
+        Эта проверка подтверждает только наличие файлов в diff, а не
+        фактическую полноту реализации или прохождение тестов.
         """
-        task = next((t for t in self.tasks if t["id"] == task_id), None)
-        if not task:
+        task = next((item for item in self.tasks if item.get("id") == task_id), None)
+        if task is None:
             return False, f"Задача #{task_id} не найдена"
-        
-        if task["done"]:
+
+        if task.get("done", False):
             return False, f"Задача #{task_id} уже выполнена"
-        
+
         task_files = set(task.get("files", []))
         if not task_files:
             return True, "Нет привязанных файлов, можно завершить"
-        
-        changed_set = set(changed_files)
-        missing = task_files - changed_set
-        
+
+        changed_set = {
+            file.strip() for file in changed_files if file and file.strip()
+        }
+        missing = sorted(task_files - changed_set)
+
         if missing:
             return False, f"Не изменены файлы: {', '.join(missing)}"
-        
-        return True, "Все файлы задачи изменены"
-    
+
+        return True, "Все файлы задачи присутствуют в списке изменений"
+
     def get_task_status_summary(self) -> Dict:
-        """Возвращает сводку по задачам."""
+        """Возвращает сводку по задачам плана."""
         total = len(self.tasks)
-        done = sum(1 for t in self.tasks if t["done"])
+        done = sum(1 for task in self.tasks if task.get("done", False))
         open_tasks = total - done
-        
+
         return {
             "total": total,
             "done": done,
             "open": open_tasks,
-            "progress": f"{done}/{total}" if total > 0 else "0/0"
+            "progress": f"{done}/{total}" if total else "0/0",
         }

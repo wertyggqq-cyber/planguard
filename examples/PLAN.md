@@ -1,15 +1,15 @@
-# Пример плана разработки
+# Example project plan
 
-## Этап 1: Главная страница
-- [ ] Создать файл index.html [files: index.html]
-- [ ] Добавить заголовок "Привет, мир!" [files: index.html]
-- [ ] Написать стили [files: style.css]
+## Stage 1: Home page
+- [ ] Create index.html [files: index.html]
+- [ ] Add a page heading [files: index.html]
+- [ ] Write the styles [files: style.css]
 
-## Этап 2: Страница контактов
-- [ ] Создать страницу contacts.html [files: contacts.html]
-- [ ] Добавить форму обратной связи [files: contacts.html, form.js]
-- [ ] Написать валидацию формы [files: form.js, validation.js]
+## Stage 2: Contact page
+- [ ] Create contacts.html [files: contacts.html]
+- [ ] Add a contact form [files: contacts.html, form.js]
+- [ ] Validate the form [files: form.js, validation.js]
 
-## Этап 3: Тесты
-- [ ] Написать тесты для главной страницы [files: tests/test_main.py]
-- [ ] Написать тесты для формы [files: tests/test_form.py]
+## Stage 3: Tests
+- [ ] Add tests for the home page [files: tests/test_main.py]
+- [ ] Add tests for the contact form [files: tests/test_form.py]

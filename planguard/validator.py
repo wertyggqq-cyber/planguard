@@ -127,9 +127,9 @@ class PlanValidator:
             return False, f"Задача #{task_id} уже выполнена"
 
         task_files = {
-            normalize_file_path(file)
+            self._normalize_plan_file(file)
             for file in task.get("files", [])
-            if normalize_file_path(file)
+            if self._normalize_plan_file(file)
         }
         if not task_files:
             return True, "Нет привязанных файлов, можно завершить"

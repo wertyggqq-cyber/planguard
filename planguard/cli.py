@@ -103,7 +103,7 @@ def load_tasks(plan_path: Path):
         print(f"Не удалось прочитать план: {exc}", file=sys.stderr)
         return None
     if not tasks:
-        print("В плане не найдено задач. Добавь задачи в PLAN.md.", file=sys.stderr)
+        print("В плане не найдено задач. Добавь задачи в PLAN.txt.", file=sys.stderr)
         return None
     return tasks
 
@@ -334,7 +334,7 @@ def cmd_can_complete(args) -> int:
 
 
 def cmd_init(args) -> int:
-    """Create a starter PLAN.md in the current directory."""
+    """Create a starter PLAN.txt in the current directory."""
     target = Path(args.plan).expanduser()
     if target.exists() and not args.force:
         print(
@@ -378,36 +378,36 @@ def build_parser() -> argparse.ArgumentParser:
     help_parser.set_defaults(func=lambda _args: parser.print_help() or 0)
 
     verify = commands.add_parser("verify", help="проверить все изменения Git автоматически")
-    verify.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md (по умолчанию: PLAN.md)")
+    verify.add_argument("--plan", default="PLAN.txt", help="путь к PLAN.txt (по умолчанию: PLAN.txt)")
     verify.add_argument("--strict", action="store_true", help="завершать проверку с ошибкой при предупреждениях")
     verify.add_argument("--json", action="store_true", help="вывести результат в JSON")
     verify.add_argument("-nogit", "--nogit", action="store_true", help="проверить все файлы текущей папки без Git")
     verify.set_defaults(func=cmd_verify)
 
     check = commands.add_parser("check", help="проверить указанные файлы или Git diff")
-    check.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
+    check.add_argument("--plan", default="PLAN.txt", help="путь к PLAN.txt")
     check.add_argument("--files", default="", help="изменённые файлы через запятую")
     check.add_argument("--strict", action="store_true", help="завершать проверку с ошибкой при предупреждениях")
     check.add_argument("--json", action="store_true", help="вывести результат в JSON")
     check.set_defaults(func=cmd_check)
 
     status = commands.add_parser("status", help="показать прогресс выполнения плана")
-    status.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
+    status.add_argument("--plan", default="PLAN.txt", help="путь к PLAN.txt")
     status.set_defaults(func=cmd_status)
 
     task = commands.add_parser("task", help="показать подробности задачи")
     task.add_argument("task_id", help="ID задачи, например 1.1")
-    task.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
+    task.add_argument("--plan", default="PLAN.txt", help="путь к PLAN.txt")
     task.set_defaults(func=cmd_task)
 
     complete = commands.add_parser("can-complete", help="проверить наличие файлов задачи в изменениях")
-    complete.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
+    complete.add_argument("--plan", default="PLAN.txt", help="путь к PLAN.txt")
     complete.add_argument("--task-id", required=True, help="ID задачи, например 1.1")
     complete.add_argument("--files", default="", help="изменённые файлы через запятую; по умолчанию берутся из Git")
     complete.set_defaults(func=cmd_can_complete)
 
-    init = commands.add_parser("init", help="создать шаблон PLAN.md")
-    init.add_argument("--plan", default="PLAN.md", help="путь создаваемого файла")
+    init = commands.add_parser("init", help="создать шаблон PLAN.txt")
+    init.add_argument("--plan", default="PLAN.txt", help="путь создаваемого файла")
     init.add_argument("--force", action="store_true", help="перезаписать существующий файл")
     init.set_defaults(func=cmd_init)
 

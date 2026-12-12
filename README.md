@@ -18,21 +18,31 @@ PlanGuard связывает задачи из Markdown-плана с файла
 
 Требуется Python 3.10+ и Git.
 
-### Windows (PowerShell)
+### Windows (установщик)
 
-Открой PowerShell и выполни:
+Скачай **PlanGuard-Setup.exe** из [GitHub Releases](https://github.com/wertyggqq-cyber/planguard/releases/latest) и запусти его. Установщик:
 
-```powershell
-irm https://github.com/wertyggqq-cyber/planguard/releases/latest/download/install.ps1 | iex
-```
+- устанавливает PlanGuard в профиль текущего пользователя;
+- добавляет команду `planguard` в пользовательский PATH;
+- включает Python в сам исполняемый файл — отдельно устанавливать Python не нужно.
 
-Установщик создаёт отдельное виртуальное окружение в LocalAppData, добавляет команду planguard в пользовательский PATH и устанавливает готовый wheel из последнего GitHub Release.
+Для команд проверки Git-изменений нужен установленный **Git for Windows**.
 
 После установки открой новый терминал:
 
 ```powershell
 planguard -help
 ```
+
+### Windows (PowerShell, альтернативный способ)
+
+Если удобнее установить через PowerShell, выполни:
+
+```powershell
+irm https://github.com/wertyggqq-cyber/planguard/releases/latest/download/install.ps1 | iex
+```
+
+Этот вариант использует установленный в системе Python 3.10+ и Git.
 
 ### Linux
 
@@ -71,7 +81,7 @@ python -m pytest -q
 
 ## Публикация релизов
 
-При отправке тега, совпадающего с версией в `pyproject.toml` (например, `v0.2.0` для текущей версии), GitHub Actions запускает тесты, собирает Python wheel и создаёт GitHub Release с тремя assets: `install.ps1`, `install.sh` и `planguard-package.zip` (архив содержит wheel с корректным именем). Скрипты установщиков хранятся в репозитории как исходники, а пользователи скачивают опубликованные версии из Releases. Перед каждым новым релизом обнови версию одновременно в `pyproject.toml` и `planguard/__init__.py`.
+При отправке тега, совпадающего с версией в `pyproject.toml` (например, `v0.2.0` для текущей версии), GitHub Actions запускает тесты, собирает Python wheel и Windows-установщик `PlanGuard-Setup.exe`, затем создаёт GitHub Release с четырьмя assets: `PlanGuard-Setup.exe`, `install.ps1`, `install.sh` и `planguard-package.zip`. Windows-установщик собирается из standalone EXE с включённым Python и добавляет каталог установки в пользовательский PATH. Для проверки Git-изменений всё ещё нужен Git. Скрипты установщиков хранятся в репозитории как исходники, а пользователи скачивают опубликованные версии из Releases. Перед каждым новым релизом обнови версию одновременно в `pyproject.toml` и `planguard/__init__.py`.
 
 Пример:
 

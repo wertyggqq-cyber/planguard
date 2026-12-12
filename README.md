@@ -4,14 +4,14 @@
 
 **Keep code changes aligned with your project plan.**
 
-A lightweight CLI that connects plain-text tasks to project files, checks Git changes, tracks progress, and flags work that falls outside the plan.
+A cross-platform project-plan checker with a desktop GUI and CLI. Connect plain-text tasks to project files, check Git changes, track progress, and flag work that falls outside the plan.
 
 [![Tests](https://github.com/wertyggqq-cyber/planguard/actions/workflows/tests.yml/badge.svg)](https://github.com/wertyggqq-cyber/planguard/actions/workflows/tests.yml)
 [![Latest release](https://img.shields.io/github/v/release/wertyggqq-cyber/planguard)](https://github.com/wertyggqq-cyber/planguard/releases/latest)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[Usage](#usage) · [Installation](#installation) · [Quick start](#quick-start) · [Commands](#commands)
+[Desktop app](#desktop-app) · [Usage](#usage) · [Installation](#installation) · [Quick start](#quick-start) · [Commands](#commands)
 
 </div>
 
@@ -39,6 +39,12 @@ That's the basic format:
 - Use paths relative to the project root.
 - Each `##` heading starts a new stage. You can also add tasks before the first stage.
 - Checklists inside fenced code blocks are ignored.
+
+## Desktop app
+
+PlanGuard includes a native desktop interface built with Python's Tkinter. It lets you select a project folder and `PLAN.txt`, review task progress, view changed files, and run validation without using a terminal. The Windows installer creates a Start Menu shortcut (and an optional desktop shortcut).
+
+Launch the app from the Start Menu as **PlanGuard**, or run `planguard-gui` after installing with pip. The CLI remains available as `planguard` for scripts and automation.
 
 ## Why PlanGuard?
 
@@ -93,14 +99,15 @@ Download **PlanGuard-Setup.exe** from [the latest release](https://github.com/we
 The installer:
 
 - installs PlanGuard for the current Windows user;
-- includes Python in the standalone executable;
+- includes the desktop app and CLI as standalone executables;
+- creates a Start Menu shortcut for the GUI (desktop shortcut is optional);
 - adds the installation directory to the user's `PATH`.
 
 Open a new terminal and check the installation:
 
 ```powershell
 planguard --version
-planguard --help
+planguard-gui
 ```
 
 Git for Windows is required for commands that inspect Git changes. The `verify -nogit` mode scans files without invoking Git.

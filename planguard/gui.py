@@ -321,6 +321,7 @@ class PlanGuardApp:
         self.settings_status.pack(fill="x", pady=12)
 
     def show_page(self, name: str) -> None:
+        self._active_page = name
         for page in self.pages.values():
             page.pack_forget()
         self.pages[name].pack(fill="both", expand=True)

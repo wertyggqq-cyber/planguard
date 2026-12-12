@@ -67,7 +67,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-setup
-          path: |\n            dist/PlanGuard-Setup.exe\n            dist/PlanGuard-GUI.exe
+          path: |
+            dist/PlanGuard-Setup.exe
+            dist/PlanGuard-GUI.exe
           if-no-files-found: error
 
   release:
@@ -117,6 +119,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/PlanGuard-Setup.exe
+            dist/PlanGuard-GUI.exe
             dist/planguard-package.zip
             install.ps1
             install.sh

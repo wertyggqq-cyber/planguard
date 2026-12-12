@@ -70,13 +70,13 @@ python -m pytest -q
 
 ## Публикация релизов
 
-При отправке тега вида `v0.2.1` GitHub Actions запускает тесты, собирает Python wheel и создаёт GitHub Release с тремя assets: `install.ps1`, `install.sh` и `planguard-package.zip` (архив содержит wheel с корректным именем). Скрипты установщиков хранятся в репозитории как исходники, а пользователи скачивают опубликованные версии из Releases. Перед созданием тега обнови версию в `pyproject.toml` и `planguard/__init__.py`.
+При отправке тега, совпадающего с версией в `pyproject.toml` (например, `v0.2.0` для текущей версии), GitHub Actions запускает тесты, собирает Python wheel и создаёт GitHub Release с тремя assets: `install.ps1`, `install.sh` и `planguard-package.zip` (архив содержит wheel с корректным именем). Скрипты установщиков хранятся в репозитории как исходники, а пользователи скачивают опубликованные версии из Releases. Перед каждым новым релизом обнови версию одновременно в `pyproject.toml` и `planguard/__init__.py`.
 
 Пример:
 
 ```bash
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 ## Быстрый старт

@@ -24,7 +24,7 @@ cd planguard
 
 ### 2. Запуск без установки
 
-PlanGuard работает на чистом Python — никаких зависимостей!
+PlanGuard не требует сторонних зависимостей во время выполнения:
 
 ```bash
 # Посмотреть статус плана
@@ -37,11 +37,20 @@ python -m planguard check --plan examples/PLAN.md --files "index.html,style.css"
 python -m planguard can-complete --plan examples/PLAN.md --task-id 1.1 --files "index.html"
 ```
 
-### 3. (Опционально) Установить как пакет
+### 3. Установка как пакет
 
 ```bash
-pip install -e .
+python -m pip install -e .
 planguard status --plan examples/PLAN.md
+```
+
+### 4. Разработка и тесты
+
+Для запуска тестов установи дополнительную зависимость:
+
+```bash
+python -m pip install -e ".[test]"
+python -m pytest -q
 ```
 
 ## 📝 Формат плана
@@ -61,9 +70,12 @@ planguard status --plan examples/PLAN.md
 ```
 
 **Правила:**
-- Используй чекбоксы `- [ ]` (открыто) и `- [x]` (выполнено)
-- Добавляй `[files: ...]` в конце задачи, чтобы привязать файлы
-- Группируй задачи по этапам через заголовки `##`
+
+- Используй чекбоксы `- [ ]` (открыто) и `- [x]` (выполнено). Также поддерживаются маркеры `*` и `+`.
+- Добавляй `[files: ...]` в задачу, чтобы связать её с файлами.
+- Группируй задачи по этапам через заголовки `##`.
+- Задачи до первого заголовка `##` попадают в неявный этап «Без этапа».
+- Чеклисты внутри fenced code blocks не считаются задачами.
 
 ## 🧪 Примеры использования
 
@@ -78,7 +90,7 @@ python -m planguard check --plan PLAN.md --files "index.html,style.css"
 python -m planguard check --plan PLAN.md --files "index.html,database.py"
 # ⚠️  Предупреждение: Файл 'database.py' не указан ни в одной задаче плана
 
-# Ошибка - регрессия в выполненной задаче
+# Предупреждение - файл связан только с выполненными задачами
 python -m planguard check --plan PLAN.md --files "contacts.html"
 # ⚠️  Предупреждение: Файл 'contacts.html' относится к выполненной задаче #2.1
 ```
@@ -89,7 +101,8 @@ python -m planguard check --plan PLAN.md --files "contacts.html"
 python -m planguard status --plan PLAN.md
 ```
 
-Вывод:
+Пример вывода:
+
 ```
 📊 Статус плана: 1/6
 
@@ -105,8 +118,10 @@ python -m planguard status --plan PLAN.md
 
 ```bash
 python -m planguard can-complete --plan PLAN.md --task-id 1.1 --files "index.html"
-# ✅ Задачу #1.1 можно завершить: Все файлы задачи изменены
+# ✅ Задачу #1.1 можно завершить: Все файлы задачи присутствуют в списке изменений
 ```
+
+**Важно:** `can-complete` проверяет только то, что все файлы, связанные с задачей, присутствуют в переданном списке изменений. Он не проверяет содержимое кода, полноту реализации или прохождение тестов.
 
 ## 🔧 Команды
 
@@ -114,12 +129,12 @@ python -m planguard can-complete --plan PLAN.md --task-id 1.1 --files "index.htm
 |---------|----------|
 | `status` | Показать статус всех задач плана |
 | `check` | Проверить изменения на соответствие плану |
-| `can-complete` | Проверить, можно ли завершить задачу |
+| `can-complete` | Проверить наличие связанных файлов в списке изменений |
 
 ### Опции `check`
 
 - `--plan` — путь к файлу плана (обязательно)
-- `--files` — список измененных файлов через запятую (обязательно)
+- `--files` — список изменённых файлов через запятую (обязательно)
 - `--skip-unrelated` — не проверять файлы вне плана
 - `--skip-regression` — не проверять регрессии
 
@@ -127,17 +142,17 @@ python -m planguard can-complete --plan PLAN.md --task-id 1.1 --files "index.htm
 
 PlanGuard можно использовать как "стража" для AI-агентов:
 
-1. **Cursor / Cline / Copilot**: Запускай `planguard check` перед коммитом
-2. **GitHub Actions**: Добавь шаг проверки в CI/CD (скоро будет готовый action)
-3. **Pre-commit hook**: Автоматическая проверка при каждом коммите
+1. **Cursor / Cline / Copilot**: запускай `planguard check` перед коммитом.
+2. **GitHub Actions**: используй CLI в CI/CD.
+3. **Pre-commit hook**: автоматическая проверка при каждом коммите.
 
 ### Пример pre-commit hook
 
-Создай `.git/hooks/pre-commit`:
+Создай файл `.git/hooks/pre-commit`:
 
 ```bash
 #!/bin/bash
-CHANGED_FILES=$(git diff --cached --name-only | tr '\n' ',')
+CHANGED_FILES=$(git diff --cached --name-only | tr '\\n' ',')
 python -m planguard check --plan PLAN.md --files "$CHANGED_FILES"
 ```
 
@@ -147,14 +162,19 @@ python -m planguard check --plan PLAN.md --files "$CHANGED_FILES"
 planguard/
 ├── planguard/
 │   ├── __init__.py
-│   ├── __main__.py      # Точка входа
-│   ├── parser.py        # Парсер Markdown-планов
-│   ├── validator.py     # Логика проверки
-│   └── cli.py           # CLI интерфейс
+│   ├── __main__.py
+│   ├── parser.py
+│   ├── validator.py
+│   └── cli.py
 ├── tests/
-│   └── test_parser.py   # Тесты парсера
+│   ├── test_parser.py
+│   └── test_validator.py
 ├── examples/
-│   └── PLAN.md          # Пример плана
+│   └── PLAN.md
+├── .github/
+│   └── workflows/
+│       └── tests.yml
+├── pyproject.toml
 └── README.md
 ```
 

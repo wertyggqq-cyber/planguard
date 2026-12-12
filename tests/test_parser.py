@@ -1,5 +1,5 @@
-import pytest
-from planguard.parser import parse_plan
+from planguard.parser import PlanParser, parse_plan
+
 
 def test_basic_parsing():
     text = """
@@ -14,8 +14,9 @@ def test_basic_parsing():
     assert len(plan.stages) == 1
     assert plan.stages[0].title == "Первый этап"
     assert len(plan.stages[0].tasks) == 2
-    assert plan.stages[0].tasks[0].is_done == False
-    assert plan.stages[0].tasks[1].is_done == True
+    assert plan.stages[0].tasks[0].is_done is False
+    assert plan.stages[0].tasks[1].is_done is True
+
 
 def test_file_tags():
     text = """
@@ -24,7 +25,70 @@ def test_file_tags():
 """
     plan = parse_plan(text)
     task = plan.stages[0].tasks[0]
-    assert "main.py" in task.files
-    assert "utils.py" in task.files
-    assert "Рефакторинг" in task.title
-    assert "[files:" not in task.title
+    assert task.files == ["main.py", "utils.py"]
+    assert task.title == "Рефакторинг"
+
+
+def test_checklists_inside_fenced_code_blocks_are_ignored():
+    text = '''
+# План
+
+```markdown
+## Это пример, а не этап
+- [ ] Не настоящая задача [files: fake.py]
+```
+
+## Реальный этап
+- [ ] Реальная задача [files: app.py]
+'''
+    plan = parse_plan(text)
+    tasks = PlanParser().parse(text)
+
+    assert len(plan.stages) == 1
+    assert plan.stages[0].title == "Реальный этап"
+    assert len(plan.stages[0].tasks) == 1
+    assert [task["title"] for task in tasks] == ["Реальная задача"]
+    assert tasks[0]["id"] == "1.1"
+
+
+def test_tilde_fences_and_long_closing_fence_are_supported():
+    text = """
+## Этап
+~~~~python
+- [ ] Не задача
+~~~~~~~~
+- [ ] Настоящая задача
+"""
+    tasks = PlanParser().parse(text)
+    assert [task["title"] for task in tasks] == ["Настоящая задача"]
+
+
+def test_tasks_before_first_stage_use_implicit_stage():
+    text = """
+# План
+- [ ] Подготовить конфиг [files: config.toml]
+
+## Реальный этап
+- [ ] Реализовать функцию [files: app.py]
+"""
+    plan = parse_plan(text)
+    tasks = PlanParser().parse(text)
+
+    assert [stage.title for stage in plan.stages] == ["Без этапа", "Реальный этап"]
+    assert [task.id for stage in plan.stages for task in stage.tasks] == ["1-1", "2-1"]
+    assert [task["id"] for task in tasks] == ["1.1", "2.1"]
+
+
+def test_bullet_markers_and_heading_levels():
+    text = """
+### Это заголовок третьего уровня, не этап
+* [ ] Первая задача
++ [x] Вторая задача
+"""
+    tasks = PlanParser().parse(text)
+    assert [task["id"] for task in tasks] == ["1.1", "1.2"]
+    assert [task["done"] for task in tasks] == [False, True]
+
+
+def test_empty_plan_has_no_tasks():
+    assert PlanParser().parse("# Пустой план\n\nОбычный текст") == []

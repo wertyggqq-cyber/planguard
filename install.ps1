@@ -43,11 +43,12 @@ try {
         throw "Could not download the latest PlanGuard release asset. Check that a GitHub Release has been published. Details: $($_.Exception.Message)"
     }
 
-    & $PythonExecutable @PythonArguments -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $PackageArchive $TempDirectory
-    if ($LASTEXITCODE -ne 0) { throw "Could not extract the PlanGuard release package." }
+    & $PythonExecutable @PythonArguments -c "import pathlib,sys,zipfile; package=zipfile.ZipFile(sys.argv[1]); wheels=[name for name in package.namelist() if name.startswith('planguard-') and name.endswith('.whl')]; assert len(wheels)==1 and pathlib.PurePosixPath(wheels[0]).name==wheels[0], 'Expected exactly one PlanGuard wheel at the archive root'; package.extract(wheels[0],sys.argv[2])" $PackageArchive $TempDirectory
+    if ($LASTEXITCODE -ne 0) { throw "Could not safely extract the PlanGuard release package." }
 
-    $Wheel = Get-ChildItem -Path $TempDirectory -Filter "planguard-*.whl" -File | Select-Object -First 1
-    if (-not $Wheel) { throw "The release package does not contain a PlanGuard wheel." }
+    $Wheels = @(Get-ChildItem -Path $TempDirectory -Filter "planguard-*.whl" -File)
+    if ($Wheels.Count -ne 1) { throw "The release package must contain exactly one PlanGuard wheel." }
+    $Wheel = $Wheels[0]
 
     & $PythonExecutable @PythonArguments -m venv $VenvDirectory
     if ($LASTEXITCODE -ne 0) { throw "Failed to create the PlanGuard virtual environment." }

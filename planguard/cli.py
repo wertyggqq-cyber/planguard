@@ -325,9 +325,9 @@ def cmd_can_complete(args) -> int:
         )
         return 2
 
-    can_complete, reason = PlanValidator(tasks).can_complete_task(
-        args.task_id, changed_files
-    )
+    can_complete, reason = PlanValidator(
+        tasks, base_dir=root or plan_path.parent
+    ).can_complete_task(args.task_id, changed_files)
     prefix = "OK" if can_complete else "ERROR"
     print(f"{prefix}: задача {args.task_id}: {reason}")
     return 0 if can_complete else 1

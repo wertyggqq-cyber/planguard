@@ -105,8 +105,8 @@ def test_get_git_changed_files_includes_untracked_and_deduplicates(tmp_path, mon
     def fake_git_output(args, _root):
         calls.append(args)
         if args[:2] == ["diff", "--name-only"]:
-            return "tracked.py\\0shared.py\\0"
-        return "new.py\\0shared.py\\0"
+            return "tracked.py\0shared.py\0"
+        return "new.py\0shared.py\0"
 
     monkeypatch.setattr(cli, "_git_output", fake_git_output)
 
@@ -126,9 +126,9 @@ def test_get_git_changed_files_handles_unborn_repository(tmp_path, monkeypatch):
         if args[:2] == ["diff", "--name-only"] and "HEAD" in args:
             raise subprocess.CalledProcessError(128, ["git", *args])
         if args[:2] == ["diff", "--name-only"]:
-            return "worktree.py\\0"
+            return "worktree.py\0"
         if args[:2] == ["diff", "--cached"]:
-            return "staged.py\\0"
+            return "staged.py\0"
         return ""
 
     monkeypatch.setattr(cli, "_git_output", fake_git_output)

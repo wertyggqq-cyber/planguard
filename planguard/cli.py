@@ -113,6 +113,7 @@ def _validate(
     changed_files: List[str],
     strict: bool = False,
     json_output: bool = False,
+    project_root: Optional[Path] = None,
 ) -> int:
     tasks = load_tasks(plan_path)
     if tasks is None:
@@ -124,7 +125,7 @@ def _validate(
             }, ensure_ascii=False))
         return 1
 
-    validator = PlanValidator(tasks)
+    validator = PlanValidator(tasks, base_dir=project_root or plan_path.parent)
     issues = validator.validate_changes(changed_files)
     summary = validator.get_task_status_summary()
     errors = sum(issue.level == ValidationResult.ERROR for issue in issues)
@@ -215,7 +216,7 @@ def cmd_verify(args) -> int:
     if args.nogit:
         plan_path = resolve_plan_path(args.plan)
         changed_files = get_local_files(Path.cwd(), plan_path)
-        return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json)
+        return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json, project_root=Path.cwd())
 
     if root is None:
         return _report_error(
@@ -231,7 +232,7 @@ def cmd_verify(args) -> int:
     except RuntimeError as exc:
         return _report_error(str(exc), 2, args.json)
 
-    return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json)
+    return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json, project_root=root)
 
 
 def cmd_check(args) -> int:
@@ -253,7 +254,7 @@ def cmd_check(args) -> int:
         except RuntimeError as exc:
             return _report_error(str(exc), 2, args.json)
 
-    return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json)
+    return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json, project_root=root or plan_path.parent)
 
 
 def cmd_status(args) -> int:

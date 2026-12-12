@@ -1,6 +1,8 @@
 """
 PlanGuard validator — checks whether file changes match the project plan.
 """
+import ntpath
+import os
 import posixpath
 from dataclasses import dataclass
 from enum import Enum
@@ -31,20 +33,36 @@ def normalize_file_path(path: str) -> str:
 class PlanValidator:
     """Validate file changes against the project plan."""
 
-    def __init__(self, plan_tasks: List[Dict]):
+    def __init__(self, plan_tasks: List[Dict], base_dir=None):
         """
         plan_tasks: tasks in the PlanParser format:
         [{"id": "1.1", "title": "...", "done": False, "files": ["app.py"]}]
         """
         self.tasks = list(plan_tasks)
+        self.base_dir = str(base_dir) if base_dir is not None else None
         self._build_file_task_map()
+
+    def _normalize_plan_file(self, file: str) -> str:
+        """Resolve absolute plan paths relative to the project root."""
+        value = str(file).strip().replace("\\", "/")
+        if self.base_dir and ntpath.isabs(value):
+            try:
+                value = ntpath.relpath(value, self.base_dir)
+            except ValueError:
+                return normalize_file_path(file)
+        elif self.base_dir and os.path.isabs(value):
+            try:
+                value = os.path.relpath(value, self.base_dir)
+            except ValueError:
+                return normalize_file_path(file)
+        return normalize_file_path(value)
 
     def _build_file_task_map(self) -> None:
         """Build a map from file paths to their related tasks."""
         self.file_to_tasks: Dict[str, List[Dict]] = {}
         for task in self.tasks:
             for file in task.get("files", []):
-                normalized = normalize_file_path(file)
+                normalized = self._normalize_plan_file(file)
                 if normalized:
                     self.file_to_tasks.setdefault(normalized, []).append(task)
 

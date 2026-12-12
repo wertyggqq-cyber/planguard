@@ -253,3 +253,14 @@ def test_can_complete_matches_absolute_plan_path(tmp_path, monkeypatch, capsys):
 
     assert cli.cmd_can_complete(Args()) == 0
     assert "Все файлы задачи присутствуют" in capsys.readouterr().out
+
+
+def test_all_commands_default_to_plan_txt():
+    parser = cli.build_parser()
+    commands = [
+        ["verify"], ["check"], ["status"], ["task", "1.1"],
+        ["can-complete", "--task-id", "1.1"], ["init"],
+    ]
+    for args in commands:
+        parsed = parser.parse_args(args)
+        assert parsed.plan == "PLAN.txt"

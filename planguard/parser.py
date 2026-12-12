@@ -43,7 +43,7 @@ _FILE_TAG_RE = re.compile(r'\[files?:\s*(?:"([^"]+)"|([^\]]+))\]', re.IGNORECASE
 
 
 def _iter_non_code_lines(text: str):
-    """Yield Markdown lines while skipping fenced code block contents."""
+    """Yield plan text lines while skipping fenced code block contents."""
     fence_char: Optional[str] = None
     fence_length = 0
 
@@ -60,7 +60,7 @@ def _iter_non_code_lines(text: str):
         opening_match = _FENCE_OPEN_RE.match(line)
         if opening_match:
             marker, info_string = opening_match.groups()
-            # Under the Markdown rules, a backtick in the info string makes this
+            # Under the plan text rules, a backtick in the info string makes this
             # an invalid opening fence made of backticks.
             if marker[0] == "`" and "`" in info_string:
                 yield line
@@ -97,9 +97,9 @@ def _parse_task_line(line: str):
 
 def parse_plan(text: str) -> Plan:
     """
-    Parse Markdown plan text into a structured Plan object.
+    Parse plain-text plan content into a structured Plan object.
 
-    Поддерживает заголовки ## для этапов, чеклисты Markdown и теги
+    Поддерживает заголовки ## для этапов, чеклисты и теги
     файлов [files: a.py, b.py]. Задачи до первого ## попадают
     в неявный этап «Без этапа».
     """
@@ -144,7 +144,7 @@ def parse_plan(text: str) -> Plan:
 # ============================================================
 
 class PlanParser:
-    """Parse Markdown plans into a flat list of tasks."""
+    """Parse plain-text plans into a flat list of tasks."""
 
     def parse(self, text: str) -> List[Dict]:
         """

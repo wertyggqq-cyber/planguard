@@ -1,6 +1,7 @@
 """
 Валидатор PlanGuard — проверяет изменения файлов на соответствие плану.
 """
+import posixpath
 from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Tuple
@@ -20,6 +21,13 @@ class ValidationIssue:
     task_id: str = ""
 
 
+def normalize_file_path(path: str) -> str:
+    """Нормализует путь к файлу, не меняя регистр (пути Git регистрозависимы)."""
+    value = str(path).strip().replace("\\", "/")
+    normalized = posixpath.normpath(value)
+    return "" if normalized == "." else normalized
+
+
 class PlanValidator:
     """Проверяет изменения файлов на соответствие плану."""
 
@@ -36,7 +44,9 @@ class PlanValidator:
         self.file_to_tasks: Dict[str, List[Dict]] = {}
         for task in self.tasks:
             for file in task.get("files", []):
-                self.file_to_tasks.setdefault(file, []).append(task)
+                normalized = normalize_file_path(file)
+                if normalized:
+                    self.file_to_tasks.setdefault(normalized, []).append(task)
 
     def validate_changes(
         self,
@@ -53,7 +63,9 @@ class PlanValidator:
         """
         issues: List[ValidationIssue] = []
         unique_files = list(dict.fromkeys(
-            file.strip() for file in changed_files if file and file.strip()
+            normalized
+            for file in changed_files
+            if file and (normalized := normalize_file_path(file))
         ))
 
         for file in unique_files:
@@ -96,12 +108,18 @@ class PlanValidator:
         if task.get("done", False):
             return False, f"Задача #{task_id} уже выполнена"
 
-        task_files = set(task.get("files", []))
+        task_files = {
+            normalize_file_path(file)
+            for file in task.get("files", [])
+            if normalize_file_path(file)
+        }
         if not task_files:
             return True, "Нет привязанных файлов, можно завершить"
 
         changed_set = {
-            file.strip() for file in changed_files if file and file.strip()
+            normalize_file_path(file)
+            for file in changed_files
+            if file and normalize_file_path(file)
         }
         missing = sorted(task_files - changed_set)
 

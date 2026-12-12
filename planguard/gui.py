@@ -162,8 +162,9 @@ class PlanGuardApp:
         self.status_text.set(f"Создан план: {plan}")
         self.refresh()
 
-    def _load(self):
-        project, plan = self._paths()
+    def _load(self, project=None, plan=None):
+        if project is None or plan is None:
+            project, plan = self._paths()
         if not project.is_dir():
             raise ValueError(f"Папка проекта не найдена: {project}")
         if not plan.is_file():
@@ -209,14 +210,23 @@ class PlanGuardApp:
         self.issues.configure(state="disabled")
 
     def verify(self) -> None:
+        try:
+            project, plan = self._paths()
+            mode = self.mode.get()
+            self._load(project, plan)
+        except (OSError, UnicodeError, ValueError) as exc:
+            self._show_verify_error(str(exc))
+            return
         self.verify_button.configure(state="disabled")
         self.status_text.set("Проверка выполняется…")
-        threading.Thread(target=self._verify_worker, daemon=True).start()
+        threading.Thread(
+            target=self._verify_worker, args=(project, plan, mode), daemon=True
+        ).start()
 
-    def _verify_worker(self) -> None:
+    def _verify_worker(self, project: Path, plan: Path, mode: str) -> None:
         try:
-            project, plan, tasks = self._load()
-            if self.mode.get() == "Без Git":
+            _project, _plan, tasks = self._load(project, plan)
+            if mode == "Без Git":
                 changed = cli.get_local_files(project, plan)
                 base_dir = project
             else:

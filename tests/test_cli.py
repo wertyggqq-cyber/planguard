@@ -232,3 +232,24 @@ def test_verify_nogit_uses_local_scan_even_inside_git(tmp_path, monkeypatch, cap
 
     assert cli.main(["verify", "-nogit"]) == 0
     assert "app.py" in capsys.readouterr().out
+
+
+
+def test_can_complete_matches_absolute_plan_path(tmp_path, monkeypatch, capsys):
+    plan_path = tmp_path / "PLAN.md"
+    file_path = tmp_path / "app.py"
+    file_path.write_text("print('hello')", encoding="utf-8")
+    plan_path.write_text(
+        f'## Stage\\n- [ ] Implement feature [file:"{file_path.as_posix()}"]\\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "find_git_root", lambda: tmp_path)
+
+    class Args:
+        plan = "PLAN.md"
+        task_id = "1.1"
+        files = "app.py"
+
+    assert cli.cmd_can_complete(Args()) == 0
+    assert "Все файлы задачи присутствуют" in capsys.readouterr().out

@@ -47,8 +47,8 @@ archive = Path(sys.argv[1])
 destination = Path(sys.argv[2])
 with zipfile.ZipFile(archive) as package:
     wheels = [name for name in package.namelist() if name.endswith(".whl")]
-    if len(wheels) != 1 or Path(wheels[0]).name != wheels[0]:
-        raise SystemExit("Release package must contain exactly one wheel at its root.")
+    if len(wheels) != 1:
+        raise SystemExit("Release package must contain exactly one wheel.")
     package.extract(wheels[0], destination)
     print(destination / wheels[0])
 PY

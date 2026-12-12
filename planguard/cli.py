@@ -2,7 +2,6 @@
 Командная строка PlanGuard.
 """
 import argparse
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -108,49 +107,14 @@ def load_tasks(plan_path: Path):
     return tasks
 
 
-def _validate(
-    plan_path: Path,
-    changed_files: List[str],
-    strict: bool = False,
-    json_output: bool = False,
-) -> int:
+def _validate(plan_path: Path, changed_files: List[str], strict: bool = False) -> int:
     tasks = load_tasks(plan_path)
     if tasks is None:
-        if json_output:
-            print(json.dumps({
-                "ok": False,
-                "plan": str(plan_path),
-                "error": "План не удалось загрузить или в нём нет задач.",
-            }, ensure_ascii=False))
         return 1
 
     validator = PlanValidator(tasks)
     issues = validator.validate_changes(changed_files)
     summary = validator.get_task_status_summary()
-    errors = sum(issue.level == ValidationResult.ERROR for issue in issues)
-    warnings = sum(issue.level == ValidationResult.WARNING for issue in issues)
-    exit_code = 1 if errors or (strict and warnings) else 0
-
-    if json_output:
-        payload = {
-            "ok": exit_code == 0,
-            "plan": str(plan_path),
-            "summary": summary,
-            "changed_files": changed_files,
-            "issues": [
-                {
-                    "level": issue.level.value,
-                    "message": issue.message,
-                    "file": issue.file,
-                    "task_id": issue.task_id,
-                }
-                for issue in issues
-            ],
-            "counts": {"errors": errors, "warnings": warnings},
-            "exit_code": exit_code,
-        }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return exit_code
 
     print(f"План: {plan_path}")
     print(
@@ -169,44 +133,40 @@ def _validate(
         print("\nOK: все изменения соответствуют плану.")
         return 0
 
+    errors = 0
+    warnings = 0
     print("\nРезультат проверки:")
     for issue in issues:
-        print(f"  {issue.level.value.upper()}: {issue.message}")
+        if issue.level == ValidationResult.ERROR:
+            print(f"  ERROR: {issue.message}")
+            errors += 1
+        elif issue.level == ValidationResult.WARNING:
+            print(f"  WARNING: {issue.message}")
+            warnings += 1
 
     print(f"\nИтого: {errors} ошибок, {warnings} предупреждений.")
-    return exit_code
-
-
-def _report_error(message: str, exit_code: int, json_output: bool = False) -> int:
-    """Печатает диагностическое сообщение и, при необходимости, JSON-ошибку."""
-    print(message, file=sys.stderr)
-    if json_output:
-        print(json.dumps({
-            "ok": False,
-            "error": message,
-            "exit_code": exit_code,
-        }, ensure_ascii=False))
-    return exit_code
+    return 1 if errors or (strict and warnings) else 0
 
 
 def cmd_verify(args) -> int:
     """Проверяет все изменения текущего Git-репозитория."""
     root = find_git_root()
     if root is None:
-        return _report_error(
+        print(
             "Git-репозиторий не найден. Запусти verify внутри Git-проекта "
             "или используй planguard check --files ... .",
-            2,
-            args.json,
+            file=sys.stderr,
         )
+        return 2
 
     plan_path = resolve_plan_path(args.plan, root)
     try:
         changed_files = get_git_changed_files(root)
     except RuntimeError as exc:
-        return _report_error(str(exc), 2, args.json)
+        print(str(exc), file=sys.stderr)
+        return 2
 
-    return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json)
+    return _validate(plan_path, changed_files, strict=args.strict)
 
 
 def cmd_check(args) -> int:
@@ -218,17 +178,18 @@ def cmd_check(args) -> int:
         changed_files = [item.strip() for item in args.files.split(",") if item.strip()]
     else:
         if root is None:
-            return _report_error(
+            print(
                 "Не указаны --files и Git-репозиторий не найден.",
-                2,
-                args.json,
+                file=sys.stderr,
             )
+            return 2
         try:
             changed_files = get_git_changed_files(root)
         except RuntimeError as exc:
-            return _report_error(str(exc), 2, args.json)
+            print(str(exc), file=sys.stderr)
+            return 2
 
-    return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json)
+    return _validate(plan_path, changed_files, strict=args.strict)
 
 
 def cmd_status(args) -> int:
@@ -277,28 +238,13 @@ def cmd_task(args) -> int:
 
 
 def cmd_can_complete(args) -> int:
-    """Проверяет наличие файлов задачи в изменениях Git или заданном списке."""
-    root = find_git_root()
-    plan_path = resolve_plan_path(args.plan, root)
+    """Проверяет наличие всех файлов задачи в списке изменений."""
+    plan_path = resolve_plan_path(args.plan, find_git_root())
     tasks = load_tasks(plan_path)
     if tasks is None:
         return 1
 
-    if args.files:
-        changed_files = [item.strip() for item in args.files.split(",") if item.strip()]
-    elif root is not None:
-        try:
-            changed_files = get_git_changed_files(root)
-        except RuntimeError as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
-    else:
-        print(
-            "Не указаны --files и Git-репозиторий не найден.",
-            file=sys.stderr,
-        )
-        return 2
-
+    changed_files = [item.strip() for item in args.files.split(",") if item.strip()]
     can_complete, reason = PlanValidator(tasks).can_complete_task(
         args.task_id, changed_files
     )
@@ -354,14 +300,12 @@ def build_parser() -> argparse.ArgumentParser:
     verify = commands.add_parser("verify", help="проверить все изменения Git автоматически")
     verify.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md (по умолчанию: PLAN.md)")
     verify.add_argument("--strict", action="store_true", help="завершать проверку с ошибкой при предупреждениях")
-    verify.add_argument("--json", action="store_true", help="вывести результат в JSON")
     verify.set_defaults(func=cmd_verify)
 
     check = commands.add_parser("check", help="проверить указанные файлы или Git diff")
     check.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
     check.add_argument("--files", default="", help="изменённые файлы через запятую")
     check.add_argument("--strict", action="store_true", help="завершать проверку с ошибкой при предупреждениях")
-    check.add_argument("--json", action="store_true", help="вывести результат в JSON")
     check.set_defaults(func=cmd_check)
 
     status = commands.add_parser("status", help="показать прогресс выполнения плана")
@@ -376,7 +320,7 @@ def build_parser() -> argparse.ArgumentParser:
     complete = commands.add_parser("can-complete", help="проверить наличие файлов задачи в изменениях")
     complete.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
     complete.add_argument("--task-id", required=True, help="ID задачи, например 1.1")
-    complete.add_argument("--files", default="", help="изменённые файлы через запятую; по умолчанию берутся из Git")
+    complete.add_argument("--files", required=True, help="изменённые файлы через запятую")
     complete.set_defaults(func=cmd_can_complete)
 
     init = commands.add_parser("init", help="создать шаблон PLAN.md")

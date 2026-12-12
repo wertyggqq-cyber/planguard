@@ -1,4 +1,3 @@
-import json
 import subprocess
 
 from planguard import cli
@@ -136,49 +135,3 @@ def test_get_git_changed_files_handles_unborn_repository(tmp_path, monkeypatch):
 
     assert cli.get_git_changed_files(tmp_path) == ["staged.py", "worktree.py"]
     assert len(calls) == 4
-
-
-
-def test_can_complete_uses_git_when_files_are_not_provided(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
-        "## Stage\n- [ ] Implement feature [files: src/app.py]\n",
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "find_git_root", lambda: tmp_path)
-    monkeypatch.setattr(cli, "get_git_changed_files", lambda _root: ["src\\app.py"])
-
-    assert cli.main(["can-complete", "--task-id", "1.1"]) == 0
-    assert "Все файлы задачи присутствуют" in capsys.readouterr().out
-
-
-def test_verify_json_output_is_machine_readable(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
-        "## Stage\n- [ ] Implement feature [files: app.py]\n",
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "find_git_root", lambda: tmp_path)
-    monkeypatch.setattr(cli, "get_git_changed_files", lambda _root: ["app.py"])
-
-    assert cli.main(["verify", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True
-    assert payload["changed_files"] == ["app.py"]
-    assert payload["issues"] == []
-
-
-def test_verify_json_reports_warning_and_strict_exit_code(tmp_path, monkeypatch, capsys):
-    (tmp_path / "PLAN.md").write_text(
-        "## Stage\n- [ ] Implement feature [files: app.py]\n",
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "find_git_root", lambda: tmp_path)
-    monkeypatch.setattr(cli, "get_git_changed_files", lambda _root: ["unplanned.py"])
-
-    assert cli.main(["verify", "--json", "--strict"]) == 1
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is False
-    assert payload["counts"]["warnings"] == 1
-    assert payload["exit_code"] == 1

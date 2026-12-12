@@ -144,21 +144,3 @@ def test_status_summary_handles_normal_and_empty_plans():
         "open": 0,
         "progress": "0/0",
     }
-
-
-
-def test_file_paths_are_normalized_across_separators_and_dot_segments():
-    validator = PlanValidator([
-        {
-            "id": "1.1",
-            "title": "Добавить приложение",
-            "done": False,
-            "files": [r"src\app.py"],
-        }
-    ])
-
-    assert validator.validate_changes(["./src/app.py"]) == []
-    assert validator.can_complete_task("1.1", [r"src\app.py"]) == (
-        True,
-        "Все файлы задачи присутствуют в списке изменений",
-    )

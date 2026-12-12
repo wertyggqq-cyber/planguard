@@ -240,7 +240,7 @@ def test_can_complete_matches_absolute_plan_path(tmp_path, monkeypatch, capsys):
     file_path = tmp_path / "app.py"
     file_path.write_text("print('hello')", encoding="utf-8")
     plan_path.write_text(
-        f'## Stage\\n- [ ] Implement feature [file:"{file_path.as_posix()}"]\\n',
+        f'## Stage\n- [ ] Implement feature [file:"{file_path.as_posix()}"]\n',
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)

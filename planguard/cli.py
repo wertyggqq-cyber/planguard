@@ -13,13 +13,13 @@ from .parser import PlanParser
 from .validator import PlanValidator, ValidationResult
 
 
-PLAN_TEMPLATE = """# План разработки
+PLAN_TEMPLATE = """# Project implementation plan
 
 <!-- Add tasks as checklist items and list the related files. -->
 
-## Этап 1: Первый этап
+## Stage 1: First stage
 
-- [ ] Опиши первую задачу [files: path/to/file]
+- [ ] Describe the first task [files: path/to/file]
 
 <!--
 Пример:

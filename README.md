@@ -99,14 +99,15 @@ Download **PlanGuard-Setup.exe** from [the latest release](https://github.com/we
 The installer:
 
 - installs PlanGuard for the current Windows user;
-- includes Python in the standalone executable;
+- includes the desktop app and CLI as standalone executables;
+- creates a Start Menu shortcut for the GUI (desktop shortcut is optional);
 - adds the installation directory to the user's `PATH`.
 
 Open a new terminal and check the installation:
 
 ```powershell
 planguard --version
-planguard --help
+planguard-gui
 ```
 
 Git for Windows is required for commands that inspect Git changes. The `verify -nogit` mode scans files without invoking Git.

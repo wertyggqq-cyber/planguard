@@ -4,7 +4,7 @@
 
 **Keep code changes aligned with your project plan.**
 
-A lightweight CLI that connects Markdown tasks to project files, checks Git changes, tracks progress, and flags work that falls outside the plan.
+A lightweight CLI that connects plain-text tasks to project files, checks Git changes, tracks progress, and flags work that falls outside the plan.
 
 [![Tests](https://github.com/wertyggqq-cyber/planguard/actions/workflows/tests.yml/badge.svg)](https://github.com/wertyggqq-cyber/planguard/actions/workflows/tests.yml)
 [![Latest release](https://img.shields.io/github/v/release/wertyggqq-cyber/planguard)](https://github.com/wertyggqq-cyber/planguard/releases/latest)
@@ -19,7 +19,7 @@ A lightweight CLI that connects Markdown tasks to project files, checks Git chan
 
 ## Usage
 
-Create a `PLAN.md` file in your project root. Add tasks as checklist items and connect each task to a file with `[file:"path"]`.
+Create a `PLAN.txt` file in your project root. Add tasks as checklist items and connect each task to a file with `[file:"path"]`.
 
 ```markdown
 # Project plan
@@ -55,7 +55,7 @@ AI coding agents and developers can make changes that drift away from the origin
 ## How it works
 
 ```text
-             PLAN.md
+             PLAN.txt
                 │
                 ▼
       Tasks mapped to files
@@ -152,19 +152,19 @@ python -m pip install git+https://github.com/wertyggqq-cyber/planguard.git
    planguard init
    ```
 
-3. Edit `PLAN.md` and list the tasks and files involved.
+3. Edit `PLAN.txt` and list the tasks and files involved.
 4. Check your current changes:
 
    ```bash
    planguard verify
    ```
 
-PlanGuard finds the Git repository automatically and checks staged, unstaged, and untracked files against `PLAN.md`.
+PlanGuard finds the Git repository automatically and checks staged, unstaged, and untracked files against `PLAN.txt`.
 
 ### Example output
 
 ```text
-Plan: /workspace/my-project/PLAN.md
+Plan: /workspace/my-project/PLAN.txt
 Progress: 3/5 tasks (2 open)
 Changed files: 2
   - src/api.py
@@ -187,7 +187,7 @@ Commands are available in both named form (for example, `planguard verify`) and 
 | `planguard status` | Show plan progress and task list |
 | `planguard task 1.1` | Show details for a task |
 | `planguard check` | Validate Git changes or an explicit file list |
-| `planguard init` | Create a starter `PLAN.md` |
+| `planguard init` | Create a starter `PLAN.txt` |
 | `planguard can-complete --task-id 1.1` | Check whether all files for a task appear in the change list |
 | `planguard version` | Show the installed version |
 
@@ -198,7 +198,7 @@ Commands are available in both named form (for example, `planguard verify`) and 
 planguard verify
 
 # Use a plan stored at a custom path
-planguard verify --plan docs/PLAN.md
+planguard verify --plan docs/PLAN.txt
 
 # Treat warnings as a failing result
 planguard verify --strict
@@ -220,14 +220,14 @@ When `--files` is omitted, `check` reads the changed-file list from Git:
 
 ```bash
 planguard check
-planguard check --plan PLAN.md --files "src/app.py,tests/test_app.py"
+planguard check --plan PLAN.txt --files "src/app.py,tests/test_app.py"
 ```
 
 ### Status and task details
 
 ```bash
 planguard status
-planguard status --plan docs/PLAN.md
+planguard status --plan docs/PLAN.txt
 planguard task 1.1
 ```
 
@@ -235,7 +235,7 @@ planguard task 1.1
 
 ```bash
 planguard init
-planguard init --plan docs/PLAN.md
+planguard init --plan docs/PLAN.txt
 planguard init --force
 ```
 

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 
 # ============================================================
-# Dataclass-ы (используются в test_parser.py для обратной совместимости)
+# Data classes retained for backward compatibility with test_parser.py
 # ============================================================
 
 @dataclass
@@ -33,7 +33,7 @@ class Plan:
 
 
 # ============================================================
-# Вспомогательные функции Markdown
+# Markdown helper functions
 # ============================================================
 
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -43,7 +43,7 @@ _FILE_TAG_RE = re.compile(r"\[files?:\s*([^\]]+)\]", re.IGNORECASE)
 
 
 def _iter_non_code_lines(text: str):
-    """Возвращает строки Markdown, пропуская содержимое fenced code blocks."""
+    """Yield Markdown lines while skipping fenced code block contents."""
     fence_char: Optional[str] = None
     fence_length = 0
 
@@ -73,7 +73,7 @@ def _iter_non_code_lines(text: str):
 
 
 def _parse_task_line(line: str):
-    """Извлекает статус, название и связанные файлы из строки чеклиста."""
+    """Extract the status, title, and related files from a checklist line."""
     match = _TASK_RE.match(line.strip())
     if not match:
         return None
@@ -91,12 +91,12 @@ def _parse_task_line(line: str):
 
 
 # ============================================================
-# Старая функция parse_plan (для обратной совместимости)
+# Legacy parse_plan function (kept for backward compatibility)
 # ============================================================
 
 def parse_plan(text: str) -> Plan:
     """
-    Парсит Markdown-текст плана в структурированный объект Plan.
+    Parse Markdown plan text into a structured Plan object.
 
     Поддерживает заголовки ## для этапов, чеклисты Markdown и теги
     файлов [files: a.py, b.py]. Задачи до первого ## попадают
@@ -110,12 +110,12 @@ def parse_plan(text: str) -> Plan:
         if not stripped:
             continue
 
-        # Заголовок плана (#)
+        # Plan title (#)
         if stripped.startswith("# ") and not stripped.startswith("## "):
             plan.title = stripped[2:].strip()
             continue
 
-        # Этап (##)
+        # Stage (##)
         if stripped.startswith("## "):
             current_stage = Stage(title=stripped[3:].strip())
             plan.stages.append(current_stage)
@@ -139,15 +139,15 @@ def parse_plan(text: str) -> Plan:
 
 
 # ============================================================
-# Новый класс PlanParser (плоский список задач для CLI/validator)
+# PlanParser class (flat task list for the CLI and validator)
 # ============================================================
 
 class PlanParser:
-    """Парсер Markdown-планов, возвращающий плоский список задач."""
+    """Parse Markdown plans into a flat list of tasks."""
 
     def parse(self, text: str) -> List[Dict]:
         """
-        Возвращает задачи в формате:
+        Return tasks in the following format:
         {
             "id": "1.1",
             "title": "Создать index.html",
@@ -194,7 +194,7 @@ class PlanParser:
         return tasks
 
     def parse_file(self, path: Path) -> List[Dict]:
-        """Читает файл плана и парсит его."""
+        """Read and parse a plan file."""
         path = Path(path)
         if not path.exists():
             raise FileNotFoundError(f"Файл плана не найден: {path}")

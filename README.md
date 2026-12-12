@@ -4,14 +4,14 @@
 
 **Keep code changes aligned with your project plan.**
 
-A lightweight CLI that connects plain-text tasks to project files, checks Git changes, tracks progress, and flags work that falls outside the plan.
+A cross-platform project-plan checker with a desktop GUI and CLI. Connect plain-text tasks to project files, check Git changes, track progress, and flag work that falls outside the plan.
 
 [![Tests](https://github.com/wertyggqq-cyber/planguard/actions/workflows/tests.yml/badge.svg)](https://github.com/wertyggqq-cyber/planguard/actions/workflows/tests.yml)
 [![Latest release](https://img.shields.io/github/v/release/wertyggqq-cyber/planguard)](https://github.com/wertyggqq-cyber/planguard/releases/latest)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[Usage](#usage) · [Installation](#installation) · [Quick start](#quick-start) · [Commands](#commands)
+[Desktop app](#desktop-app) · [Usage](#usage) · [Installation](#installation) · [Quick start](#quick-start) · [Commands](#commands)
 
 </div>
 
@@ -40,7 +40,7 @@ That's the basic format:
 - Each `##` heading starts a new stage. You can also add tasks before the first stage.
 - Checklists inside fenced code blocks are ignored.
 
-## Why PlanGuard?
+## Desktop app\n\nPlanGuard includes a native desktop interface built with Python's Tkinter. It lets you select a project folder and `PLAN.txt`, review task progress, view changed files, and run validation without using a terminal. The Windows installer creates a Start Menu shortcut (and an optional desktop shortcut).\n\nLaunch the app from the Start Menu as **PlanGuard**, or run `planguard-gui` after installing with pip. The CLI remains available as `planguard` for scripts and automation.\n\n## Why PlanGuard?
 
 AI coding agents and developers can make changes that drift away from the original implementation plan. PlanGuard adds a simple, file-aware validation step:
 

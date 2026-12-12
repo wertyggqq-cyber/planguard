@@ -164,11 +164,11 @@ class PlanParser:
             if not stripped:
                 continue
 
-            # Заголовок плана (#) — пропускаем
+            # Plan title (#) — skip it
             if stripped.startswith("# ") and not stripped.startswith("## "):
                 continue
 
-            # Этап (##)
+            # Stage (##)
             if stripped.startswith("## "):
                 stage_num += 1
                 task_num_in_stage = 0
@@ -178,7 +178,7 @@ class PlanParser:
             if parsed_task is None:
                 continue
 
-            # Задачи до первого заголовка образуют неявный этап №1.
+            # Tasks before the first stage heading are placed in implicit stage 1.
             if stage_num == 0:
                 stage_num = 1
 

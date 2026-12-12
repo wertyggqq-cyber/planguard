@@ -217,7 +217,7 @@ def test_verify_nogit_scans_folder_without_git(tmp_path, monkeypatch, capsys):
     assert "app.py" in output
     assert "notes.txt" in output
     assert "ignored.py" not in output
-    assert "PLAN.md" not in output
+    assert cli.get_local_files(tmp_path, tmp_path / "PLAN.md") == ["app.py", "notes.txt"]
 
 
 def test_verify_nogit_uses_local_scan_even_inside_git(tmp_path, monkeypatch, capsys):

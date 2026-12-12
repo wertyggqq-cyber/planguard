@@ -39,7 +39,7 @@ class Plan:
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _TASK_RE = re.compile(r"^[-*+]\s+\[([ xX])\]\s+(.+)$")
-_FILE_TAG_RE = re.compile(r"\[files?:\s*([^\]]+)\]", re.IGNORECASE)
+_FILE_TAG_RE = re.compile(r'\[files?:\s*(?:"([^"]+)"|([^\]]+))\]', re.IGNORECASE)
 
 
 def _iter_non_code_lines(text: str):
@@ -84,7 +84,8 @@ def _parse_task_line(line: str):
     files: List[str] = []
 
     if file_match:
-        files = [item.strip() for item in file_match.group(1).split(",") if item.strip()]
+        file_value = (file_match.group(1) or file_match.group(2)).strip()
+        files = [item.strip().strip('"').strip("'") for item in file_value.split(",") if item.strip()]
         title = _FILE_TAG_RE.sub("", title).strip()
 
     return is_done, title, files

@@ -17,6 +17,29 @@ A lightweight CLI that connects Markdown tasks to project files, checks Git chan
 
 ---
 
+## PLAN.md format
+
+Write one task per checklist item and attach its file with `[file:"path/to/file"]`.
+
+```markdown
+# Project plan
+
+## Stage 1: Main features
+- [ ] Create HTML page [file:"index.html"]
+- [ ] Add styles [file:"style.css"]
+- [ ] Build the API [file:"src/api.py"]
+
+## Stage 2: Tests
+- [ ] Add API tests [file:"tests/test_api.py"]
+- [x] Prepare the README [file:"README.md"]
+```
+
+- Use `- [ ]` for open tasks and `- [x]` for completed tasks. `*` and `+` markers also work.
+- Use `[file:"path"]` for one file or `[files:"path1, path2"]` for multiple files.
+- Paths are relative to the project root. Both `\\` and `/` separators are normalized; filename case is preserved.
+- Each `##` heading starts a new stage. Tasks before the first stage belong to an implicit stage.
+- Checklists inside fenced code blocks are ignored.
+
 ## Why PlanGuard?
 
 AI coding agents and developers can make changes that drift away from the original implementation plan. PlanGuard adds a simple, file-aware validation step:
@@ -227,29 +250,6 @@ planguard can-complete --task-id 1.1 --files "src/app.py,tests/test_app.py"
 
 If `--files` is omitted, PlanGuard uses staged, unstaged, and untracked Git changes. This command checks only whether all files associated with the task are present in the change list. It does not verify implementation completeness or test results.
 
-## PLAN.md format
-
-Use Markdown headings for stages and checklist items for tasks. Associate files with a task using the `[files: ...]` tag.
-
-```markdown
-# Project implementation plan
-
-## Stage 1: Core features
-- [ ] Create the API [files: src/api.py]
-- [ ] Add API tests [files: tests/test_api.py]
-
-## Stage 2: Documentation
-- [x] Write the README [files: README.md]
-```
-
-### Formatting rules
-
-- Use `- [ ]` for open tasks and `- [x]` for completed tasks. The `*` and `+` list markers are also supported.
-- Add related paths with `[files: path/to/file]`. The singular form `[file: ...]` is supported too.
-- Paths are relative to the project root. Both `\\` and `/` separators are normalized; filename case is preserved.
-- Second-level headings (`##`) start a new stage.
-- Tasks before the first stage heading are placed in an implicit stage.
-- Checklists inside fenced code blocks are ignored.
 
 ## Exit codes
 

@@ -189,9 +189,34 @@ def _report_error(message: str, exit_code: int, json_output: bool = False) -> in
     return exit_code
 
 
+def get_local_files(root: Path, plan_path: Path) -> List[str]:
+    """Возвращает файлы каталога для проверки без Git."""
+    ignored_dirs = {
+        ".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache",
+        ".mypy_cache", ".ruff_cache", ".tox", "node_modules", "dist", "build",
+    }
+    plan_resolved = plan_path.resolve()
+    files = []
+    for path in root.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        relative = path.relative_to(root)
+        if any(part in ignored_dirs for part in relative.parts[:-1]):
+            continue
+        if path.resolve() == plan_resolved or path.suffix == ".pyc":
+            continue
+        files.append(relative.as_posix())
+    return sorted(files)
+
+
 def cmd_verify(args) -> int:
-    """Проверяет все изменения текущего Git-репозитория."""
-    root = find_git_root()
+    """Проверяет Git-изменения или все файлы каталога в режиме --nogit."""
+    root = None if args.nogit else find_git_root()
+    if args.nogit:
+        plan_path = resolve_plan_path(args.plan)
+        changed_files = get_local_files(Path.cwd(), plan_path)
+        return _validate(plan_path, changed_files, strict=args.strict, json_output=args.json)
+
     if root is None:
         return _report_error(
             "Git-репозиторий не найден. Запусти verify внутри Git-проекта "
@@ -355,6 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md (по умолчанию: PLAN.md)")
     verify.add_argument("--strict", action="store_true", help="завершать проверку с ошибкой при предупреждениях")
     verify.add_argument("--json", action="store_true", help="вывести результат в JSON")
+    verify.add_argument("-nogit", "--nogit", action="store_true", help="проверить все файлы текущей папки без Git")
     verify.set_defaults(func=cmd_verify)
 
     check = commands.add_parser("check", help="проверить указанные файлы или Git diff")

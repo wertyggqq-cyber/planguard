@@ -197,3 +197,38 @@ def test_help_handles_legacy_windows_console_encoding(monkeypatch):
     stream.detach()
 
     assert "\\u" in output
+
+
+
+def test_verify_nogit_scans_folder_without_git(tmp_path, monkeypatch, capsys):
+    (tmp_path / "PLAN.md").write_text(
+        "## Stage\n- [ ] Implement feature [files: app.py]\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app.py").write_text("print('hello')", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("extra", encoding="utf-8")
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "ignored.py").write_text("ignored", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "find_git_root", lambda: None)
+
+    assert cli.main(["verify", "-nogit"]) == 0
+    output = capsys.readouterr().out
+    assert "app.py" in output
+    assert "notes.txt" in output
+    assert "ignored.py" not in output
+    assert cli.get_local_files(tmp_path, tmp_path / "PLAN.md") == ["app.py", "notes.txt"]
+
+
+def test_verify_nogit_uses_local_scan_even_inside_git(tmp_path, monkeypatch, capsys):
+    (tmp_path / "PLAN.md").write_text(
+        "## Stage\n- [ ] Implement feature [files: app.py]\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app.py").write_text("print('hello')", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "find_git_root", lambda: tmp_path)
+    monkeypatch.setattr(cli, "get_git_changed_files", lambda _root: [])
+
+    assert cli.main(["verify", "-nogit"]) == 0
+    assert "app.py" in capsys.readouterr().out

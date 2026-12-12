@@ -44,10 +44,10 @@ class PlanValidator:
 
     def _normalize_plan_file(self, file: str) -> str:
         """Resolve absolute plan paths relative to the project root."""
-        value = str(file).strip().replace("\\\\", "/")
+        value = str(file).strip().replace("\\", "/")
         if self.base_dir and ntpath.isabs(value):
             try:
-                value = ntpath.relpath(value, str(self.base_dir).replace("/", "\\\\"))
+                value = ntpath.relpath(value, self.base_dir)
             except ValueError:
                 return normalize_file_path(file)
         elif self.base_dir and os.path.isabs(value):

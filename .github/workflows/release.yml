@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and publish (for example v0.3.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -12,11 +18,17 @@ jobs:
   windows-installer:
     name: Build Windows setup installer
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
       contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -50,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
-          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+          $tagVersion = $env:RELEASE_TAG -replace '^v', ''
           if ($tagVersion -ne $version) {
             throw "Tag version $tagVersion does not match package version $version."
           }
@@ -76,6 +88,8 @@ jobs:
     name: Test, build, and publish
     needs: windows-installer
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -87,7 +101,7 @@ jobs:
 
       - name: Verify that the tag matches the package version
         run: |
-          python -c "import os, tomllib; version = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; tag = os.environ['GITHUB_REF_NAME'].removeprefix('v'); assert tag == version, f'Tag {tag} does not match pyproject version {version}'"
+          python -c "import os, tomllib; version = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; tag = os.environ['RELEASE_TAG'].removeprefix('v'); assert tag == version, f'Tag {tag} does not match pyproject version {version}'"
 
       - name: Install build and test dependencies
         run: |
@@ -113,7 +127,8 @@ jobs:
       - name: Publish GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
-          name: PlanGuard ${{ github.ref_name }}
+          name: PlanGuard ${{ env.RELEASE_TAG }}
+          tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
           make_latest: true
           fail_on_unmatched_files: true

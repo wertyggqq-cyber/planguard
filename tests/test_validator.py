@@ -184,3 +184,7 @@ def test_absolute_windows_plan_paths_match_relative_changed_files():
     )
 
     assert validator.validate_changes(["index.html", "style.css"]) == []
+    assert validator.can_complete_task("1.1", ["index.html"]) == (
+        True,
+        "Все файлы задачи присутствуют в списке изменений",
+    )

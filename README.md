@@ -22,10 +22,10 @@ PlanGuard связывает задачи из Markdown-плана с файла
 Открой PowerShell и выполни:
 
 ```powershell
-irm https://raw.githubusercontent.com/wertyggqq-cyber/planguard/main/install.ps1 | iex
+irm https://github.com/wertyggqq-cyber/planguard/releases/latest/download/install.ps1 | iex
 ```
 
-Установщик создаёт отдельное виртуальное окружение в LocalAppData, добавляет команду planguard в пользовательский PATH и не изменяет системный Python.
+Установщик создаёт отдельное виртуальное окружение в LocalAppData, добавляет команду planguard в пользовательский PATH и устанавливает готовый wheel из последнего GitHub Release.
 
 После установки открой новый терминал:
 
@@ -36,16 +36,16 @@ planguard -help
 ### Linux
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/wertyggqq-cyber/planguard/main/install.sh | bash
+curl -fsSL https://github.com/wertyggqq-cyber/planguard/releases/latest/download/install.sh | bash
 ```
 
 ### macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/wertyggqq-cyber/planguard/main/install.sh | bash
+curl -fsSL https://github.com/wertyggqq-cyber/planguard/releases/latest/download/install.sh | bash
 ```
 
-Установщик Linux/macOS создаёт отдельное окружение в `~/.local/share/planguard`, устанавливает команду в `~/.local/bin` и добавляет этот каталог в профиль shell при необходимости. Открой новый терминал после установки.
+Установщик Linux/macOS создаёт отдельное окружение в `~/.local/share/planguard`, устанавливает wheel из последнего GitHub Release, добавляет команду в `~/.local/bin` и обновляет профиль shell при необходимости. Открой новый терминал после установки.
 
 ### Установка вручную
 
@@ -66,6 +66,17 @@ python -m pip install git+https://github.com/wertyggqq-cyber/planguard.git
 ```bash
 python -m pip install -e ".[test]"
 python -m pytest -q
+```
+
+## Публикация релизов
+
+При отправке тега, совпадающего с версией в `pyproject.toml` (например, `v0.2.0` для текущей версии), GitHub Actions запускает тесты, собирает Python wheel и создаёт GitHub Release с тремя assets: `install.ps1`, `install.sh` и `planguard-package.zip` (архив содержит wheel с корректным именем). Скрипты установщиков хранятся в репозитории как исходники, а пользователи скачивают опубликованные версии из Releases. Перед каждым новым релизом обнови версию одновременно в `pyproject.toml` и `planguard/__init__.py`.
+
+Пример:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 ## Быстрый старт

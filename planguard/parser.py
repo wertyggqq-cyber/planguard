@@ -1,6 +1,6 @@
 """
 Парсер планов PlanGuard.
-Читает PLAN.md и превращает его в список задач.
+Читает текстовый PLAN.txt и превращает его в список задач.
 """
 import re
 from pathlib import Path
@@ -33,7 +33,7 @@ class Plan:
 
 
 # ============================================================
-# Markdown helper functions
+# Plain-text plan helper functions
 # ============================================================
 
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")

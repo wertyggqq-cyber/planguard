@@ -120,6 +120,7 @@ jobs:
           files: |
             dist/PlanGuard-Setup.exe
             dist/PlanGuard-GUI.exe
+            dist/PlanGuard-GUI.exe
             dist/planguard-package.zip
             install.ps1
             install.sh

@@ -1,5 +1,5 @@
 """
-Валидатор PlanGuard — проверяет изменения файлов на соответствие плану.
+PlanGuard validator — checks whether file changes match the project plan.
 """
 import posixpath
 from dataclasses import dataclass
@@ -22,25 +22,25 @@ class ValidationIssue:
 
 
 def normalize_file_path(path: str) -> str:
-    """Нормализует путь к файлу, не меняя регистр (пути Git регистрозависимы)."""
+    """Normalize a file path without changing case (Git paths are case-sensitive)."""
     value = str(path).strip().replace("\\", "/")
     normalized = posixpath.normpath(value)
     return "" if normalized == "." else normalized
 
 
 class PlanValidator:
-    """Проверяет изменения файлов на соответствие плану."""
+    """Validate file changes against the project plan."""
 
     def __init__(self, plan_tasks: List[Dict]):
         """
-        plan_tasks: задачи в формате PlanParser:
+        plan_tasks: tasks in the PlanParser format:
         [{"id": "1.1", "title": "...", "done": False, "files": ["app.py"]}]
         """
         self.tasks = list(plan_tasks)
         self._build_file_task_map()
 
     def _build_file_task_map(self) -> None:
-        """Строит карту: путь к файлу -> связанные с ним задачи."""
+        """Build a map from file paths to their related tasks."""
         self.file_to_tasks: Dict[str, List[Dict]] = {}
         for task in self.tasks:
             for file in task.get("files", []):
@@ -55,7 +55,7 @@ class PlanValidator:
         check_regression: bool = True,
     ) -> List[ValidationIssue]:
         """
-        Проверяет список изменённых файлов.
+        Validate a list of changed files.
 
         Файл считается потенциальной регрессией, только если все связанные
         с ним задачи уже отмечены выполненными. Если есть открытая задача,
@@ -96,7 +96,7 @@ class PlanValidator:
 
     def can_complete_task(self, task_id: str, changed_files: List[str]) -> Tuple[bool, str]:
         """
-        Проверяет, присутствуют ли в списке изменений все файлы задачи.
+        Check whether every file associated with a task appears in the change list.
 
         Эта проверка подтверждает только наличие файлов в diff, а не
         фактическую полноту реализации или прохождение тестов.
@@ -129,7 +129,7 @@ class PlanValidator:
         return True, "Все файлы задачи присутствуют в списке изменений"
 
     def get_task_status_summary(self) -> Dict:
-        """Возвращает сводку по задачам плана."""
+        """Return a summary of plan task statuses."""
         total = len(self.tasks)
         done = sum(1 for task in self.tasks if task.get("done", False))
         open_tasks = total - done

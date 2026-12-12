@@ -92,3 +92,21 @@ def test_bullet_markers_and_heading_levels():
 
 def test_empty_plan_has_no_tasks():
     assert PlanParser().parse("# Пустой план\n\nОбычный текст") == []
+
+
+def test_quoted_single_file_tag():
+    text = """
+## Frontend
+- [ ] Create HTML page [file:"index.html"]
+"""
+    tasks = PlanParser().parse(text)
+    assert tasks[0]["files"] == ["index.html"]
+
+
+def test_quoted_multiple_files_tag():
+    text = """
+## Backend
+- [ ] Add API [files:"src/api.py, tests/test_api.py"]
+"""
+    tasks = PlanParser().parse(text)
+    assert tasks[0]["files"] == ["src/api.py", "tests/test_api.py"]

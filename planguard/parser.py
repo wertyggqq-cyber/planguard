@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 
 # ============================================================
-# Dataclass-ы (используются в test_parser.py для обратной совместимости)
+# Data classes retained for backward compatibility with test_parser.py
 # ============================================================
 
 @dataclass
@@ -33,17 +33,17 @@ class Plan:
 
 
 # ============================================================
-# Вспомогательные функции Markdown
+# Markdown helper functions
 # ============================================================
 
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _TASK_RE = re.compile(r"^[-*+]\s+\[([ xX])\]\s+(.+)$")
-_FILE_TAG_RE = re.compile(r"\[files?:\s*([^\]]+)\]", re.IGNORECASE)
+_FILE_TAG_RE = re.compile(r'\[files?:\s*(?:"([^"]+)"|([^\]]+))\]', re.IGNORECASE)
 
 
 def _iter_non_code_lines(text: str):
-    """Возвращает строки Markdown, пропуская содержимое fenced code blocks."""
+    """Yield Markdown lines while skipping fenced code block contents."""
     fence_char: Optional[str] = None
     fence_length = 0
 
@@ -60,8 +60,8 @@ def _iter_non_code_lines(text: str):
         opening_match = _FENCE_OPEN_RE.match(line)
         if opening_match:
             marker, info_string = opening_match.groups()
-            # По правилам Markdown строка с backtick внутри info string
-            # не является корректным открывающим fence из backticks.
+            # Under the Markdown rules, a backtick in the info string makes this
+            # an invalid opening fence made of backticks.
             if marker[0] == "`" and "`" in info_string:
                 yield line
                 continue
@@ -73,7 +73,7 @@ def _iter_non_code_lines(text: str):
 
 
 def _parse_task_line(line: str):
-    """Извлекает статус, название и связанные файлы из строки чеклиста."""
+    """Extract the status, title, and related files from a checklist line."""
     match = _TASK_RE.match(line.strip())
     if not match:
         return None
@@ -84,19 +84,20 @@ def _parse_task_line(line: str):
     files: List[str] = []
 
     if file_match:
-        files = [item.strip() for item in file_match.group(1).split(",") if item.strip()]
+        file_value = (file_match.group(1) or file_match.group(2)).strip()
+        files = [item.strip().strip('"').strip("'") for item in file_value.split(",") if item.strip()]
         title = _FILE_TAG_RE.sub("", title).strip()
 
     return is_done, title, files
 
 
 # ============================================================
-# Старая функция parse_plan (для обратной совместимости)
+# Legacy parse_plan function (kept for backward compatibility)
 # ============================================================
 
 def parse_plan(text: str) -> Plan:
     """
-    Парсит Markdown-текст плана в структурированный объект Plan.
+    Parse Markdown plan text into a structured Plan object.
 
     Поддерживает заголовки ## для этапов, чеклисты Markdown и теги
     файлов [files: a.py, b.py]. Задачи до первого ## попадают
@@ -110,12 +111,12 @@ def parse_plan(text: str) -> Plan:
         if not stripped:
             continue
 
-        # Заголовок плана (#)
+        # Plan title (#)
         if stripped.startswith("# ") and not stripped.startswith("## "):
             plan.title = stripped[2:].strip()
             continue
 
-        # Этап (##)
+        # Stage (##)
         if stripped.startswith("## "):
             current_stage = Stage(title=stripped[3:].strip())
             plan.stages.append(current_stage)
@@ -139,15 +140,15 @@ def parse_plan(text: str) -> Plan:
 
 
 # ============================================================
-# Новый класс PlanParser (плоский список задач для CLI/validator)
+# PlanParser class (flat task list for the CLI and validator)
 # ============================================================
 
 class PlanParser:
-    """Парсер Markdown-планов, возвращающий плоский список задач."""
+    """Parse Markdown plans into a flat list of tasks."""
 
     def parse(self, text: str) -> List[Dict]:
         """
-        Возвращает задачи в формате:
+        Return tasks in the following format:
         {
             "id": "1.1",
             "title": "Создать index.html",
@@ -164,11 +165,11 @@ class PlanParser:
             if not stripped:
                 continue
 
-            # Заголовок плана (#) — пропускаем
+            # Plan title (#) — skip it
             if stripped.startswith("# ") and not stripped.startswith("## "):
                 continue
 
-            # Этап (##)
+            # Stage (##)
             if stripped.startswith("## "):
                 stage_num += 1
                 task_num_in_stage = 0
@@ -178,7 +179,7 @@ class PlanParser:
             if parsed_task is None:
                 continue
 
-            # Задачи до первого заголовка образуют неявный этап №1.
+            # Tasks before the first stage heading are placed in implicit stage 1.
             if stage_num == 0:
                 stage_num = 1
 
@@ -194,7 +195,7 @@ class PlanParser:
         return tasks
 
     def parse_file(self, path: Path) -> List[Dict]:
-        """Читает файл плана и парсит его."""
+        """Read and parse a plan file."""
         path = Path(path)
         if not path.exists():
             raise FileNotFoundError(f"Файл плана не найден: {path}")

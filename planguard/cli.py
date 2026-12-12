@@ -13,25 +13,25 @@ from .parser import PlanParser
 from .validator import PlanValidator, ValidationResult
 
 
-PLAN_TEMPLATE = """# План разработки
+PLAN_TEMPLATE = """# Project implementation plan
 
-<!-- Добавляй задачи в виде чеклистов и указывай связанные файлы. -->
+<!-- Add tasks as checklist items and list the related files. -->
 
-## Этап 1: Первый этап
+## Stage 1: First stage
 
-- [ ] Опиши первую задачу [files: path/to/file]
+- [ ] Describe the first task [files: path/to/file]
 
 <!--
 Пример:
-## Этап 2: Следующий этап
-- [ ] Добавить тесты [files: tests/test_feature.py]
-- [x] Подготовить документацию [files: README.md]
+## Stage 2: Next stage
+- [ ] Add tests [files: tests/test_feature.py]
+- [x] Write documentation [files: README.md]
 -->
 """
 
 
 def find_git_root(start: Optional[Path] = None) -> Optional[Path]:
-    """Возвращает корень Git-репозитория для текущего каталога."""
+    """Return the Git repository root for the current directory."""
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -58,7 +58,7 @@ def _git_output(args: List[str], root: Path) -> str:
 
 def get_git_changed_files(root: Path) -> List[str]:
     """
-    Возвращает tracked, staged и untracked файлы относительно HEAD.
+    Return tracked, staged, and untracked files relative to HEAD.
 
     Для репозиториев без первого коммита используется сравнение staged и
     unstaged изменений отдельно.
@@ -82,7 +82,7 @@ def get_git_changed_files(root: Path) -> List[str]:
 
 
 def resolve_plan_path(plan_arg: str, root: Optional[Path] = None) -> Path:
-    """Разрешает путь к плану относительно cwd или корня репозитория."""
+    """Resolve the plan path relative to the working directory or repository root."""
     path = Path(plan_arg).expanduser()
     if path.is_absolute():
         return path
@@ -178,7 +178,7 @@ def _validate(
 
 
 def _report_error(message: str, exit_code: int, json_output: bool = False) -> int:
-    """Печатает диагностическое сообщение и, при необходимости, JSON-ошибку."""
+    """Print a diagnostic message and, optionally, a JSON error payload."""
     print(message, file=sys.stderr)
     if json_output:
         print(json.dumps({
@@ -190,7 +190,7 @@ def _report_error(message: str, exit_code: int, json_output: bool = False) -> in
 
 
 def get_local_files(root: Path, plan_path: Path) -> List[str]:
-    """Возвращает файлы каталога для проверки без Git."""
+    """Return directory files to validate when Git is not used."""
     ignored_dirs = {
         ".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache",
         ".mypy_cache", ".ruff_cache", ".tox", "node_modules", "dist", "build",
@@ -210,7 +210,7 @@ def get_local_files(root: Path, plan_path: Path) -> List[str]:
 
 
 def cmd_verify(args) -> int:
-    """Проверяет Git-изменения или все файлы каталога в режиме --nogit."""
+    """Validate Git changes or every directory file in --nogit mode."""
     root = None if args.nogit else find_git_root()
     if args.nogit:
         plan_path = resolve_plan_path(args.plan)
@@ -235,7 +235,7 @@ def cmd_verify(args) -> int:
 
 
 def cmd_check(args) -> int:
-    """Проверяет переданные файлы или автоматически берёт изменения из Git."""
+    """Validate the supplied files or automatically collect Git changes."""
     root = find_git_root()
     plan_path = resolve_plan_path(args.plan, root)
 
@@ -257,7 +257,7 @@ def cmd_check(args) -> int:
 
 
 def cmd_status(args) -> int:
-    """Показывает прогресс и задачи плана."""
+    """Display plan progress and its tasks."""
     plan_path = resolve_plan_path(args.plan, find_git_root())
     tasks = load_tasks(plan_path)
     if tasks is None:
@@ -278,7 +278,7 @@ def cmd_status(args) -> int:
 
 
 def cmd_task(args) -> int:
-    """Показывает подробности одной задачи по её ID."""
+    """Display details for a task by its ID."""
     plan_path = resolve_plan_path(args.plan, find_git_root())
     tasks = load_tasks(plan_path)
     if tasks is None:
@@ -302,7 +302,7 @@ def cmd_task(args) -> int:
 
 
 def cmd_can_complete(args) -> int:
-    """Проверяет наличие файлов задачи в изменениях Git или заданном списке."""
+    """Check whether a task files appear in Git changes or an explicit file list."""
     root = find_git_root()
     plan_path = resolve_plan_path(args.plan, root)
     tasks = load_tasks(plan_path)
@@ -333,7 +333,7 @@ def cmd_can_complete(args) -> int:
 
 
 def cmd_init(args) -> int:
-    """Создаёт стартовый PLAN.md в текущем каталоге."""
+    """Create a starter PLAN.md in the current directory."""
     target = Path(args.plan).expanduser()
     if target.exists() and not args.force:
         print(
@@ -441,7 +441,7 @@ def _configure_output_encoding() -> None:
         try:
             reconfigure(errors="backslashreplace")
         except (OSError, TypeError, ValueError):
-            # Some wrapped/captured streams do not support reconfiguration.
+            # Wrapped or captured streams may not support reconfiguration.
             pass
 
 

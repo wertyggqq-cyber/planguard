@@ -1,4 +1,4 @@
-# Демонстрационный план PlanGuard
+# PlanGuard demo plan
 
-## Этап 1: Тестовая страница
-- [ ] Создать HTML-страницу и стили [files: test_for_your_ai/index.html, test_for_your_ai/style.css]
+## Stage 1: Demo page
+- [ ] Create the HTML page and stylesheet [files: test_for_your_ai/index.html, test_for_your_ai/style.css]

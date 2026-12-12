@@ -15,18 +15,12 @@ from .validator import PlanValidator, ValidationResult
 
 PLAN_TEMPLATE = """# Project implementation plan
 
-<!-- Add tasks as checklist items and list the related files. -->
-
 ## Stage 1: First stage
-
 - [ ] Describe the first task [files: path/to/file]
 
-<!--
-Пример:
 ## Stage 2: Next stage
 - [ ] Add tests [files: tests/test_feature.py]
 - [x] Write documentation [files: README.md]
--->
 """
 
 

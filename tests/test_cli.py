@@ -1,16 +1,137 @@
-from argparse import Namespace
+import subprocess
 
-from planguard.cli import cmd_can_complete
+from planguard import cli
 
 
 def test_can_complete_rejects_empty_plan(tmp_path, capsys):
     plan_path = tmp_path / "PLAN.md"
     plan_path.write_text("# Empty plan\n\nNo tasks yet.", encoding="utf-8")
 
-    result = cmd_can_complete(
-        Namespace(plan=str(plan_path), task_id="1.1", files="")
-    )
+    class Args:
+        plan = str(plan_path)
+        task_id = "1.1"
+        files = ""
+
+    result = cli.cmd_can_complete(Args())
 
     captured = capsys.readouterr()
     assert result == 1
-    assert "В плане не найдено задач" in captured.out
+    assert "В плане не найдено задач" in captured.err
+
+
+def test_help_flag_lists_commands(capsys):
+    assert cli.main(["-help"]) == 0
+    output = capsys.readouterr().out
+    for command in ("verify", "status", "check", "init", "task", "version"):
+        assert command in output
+
+
+def test_verify_flag_uses_git_changes(tmp_path, monkeypatch, capsys):
+    (tmp_path / "PLAN.md").write_text(
+        "## Stage\n- [ ] Implement feature [files: app.py]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "find_git_root", lambda: tmp_path)
+    monkeypatch.setattr(cli, "get_git_changed_files", lambda _root: ["app.py"])
+
+    assert cli.main(["-verify"]) == 0
+    assert "app.py" in capsys.readouterr().out
+
+
+def test_verify_requires_git_repository(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "find_git_root", lambda: None)
+
+    assert cli.main(["verify"]) == 2
+    assert "Git-репозиторий не найден" in capsys.readouterr().err
+
+
+def test_check_uses_git_when_files_are_not_provided(tmp_path, monkeypatch, capsys):
+    (tmp_path / "PLAN.md").write_text(
+        "## Stage\n- [ ] Implement feature [files: app.py]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "find_git_root", lambda: tmp_path)
+    monkeypatch.setattr(cli, "get_git_changed_files", lambda _root: ["app.py"])
+
+    assert cli.main(["check"]) == 0
+    assert "app.py" in capsys.readouterr().out
+
+
+def test_init_creates_plan_without_overwriting(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+
+    assert cli.main(["-init"]) == 0
+    plan_path = tmp_path / "PLAN.md"
+    original = plan_path.read_text(encoding="utf-8")
+    assert "- [ ]" in original
+
+    assert cli.main(["init"]) == 1
+    assert plan_path.read_text(encoding="utf-8") == original
+    assert "уже существует" in capsys.readouterr().err
+
+
+def test_init_can_force_overwrite(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    plan_path = tmp_path / "PLAN.md"
+    plan_path.write_text("old content", encoding="utf-8")
+
+    assert cli.main(["init", "--force"]) == 0
+    assert "old content" not in plan_path.read_text(encoding="utf-8")
+
+
+def test_task_command_displays_task_details(tmp_path, monkeypatch, capsys):
+    (tmp_path / "PLAN.md").write_text(
+        "## Stage\n- [ ] Implement feature [files: app.py, tests/test_app.py]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert cli.main(["-task", "1.1"]) == 0
+    output = capsys.readouterr().out
+    assert "Implement feature" in output
+    assert "tests/test_app.py" in output
+
+
+def test_version_command(capsys):
+    assert cli.main(["-version"]) == 0
+    assert "PlanGuard 0.2.0" in capsys.readouterr().out
+
+
+def test_get_git_changed_files_includes_untracked_and_deduplicates(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_git_output(args, _root):
+        calls.append(args)
+        if args[:2] == ["diff", "--name-only"]:
+            return "tracked.py\\0shared.py\\0"
+        return "new.py\\0shared.py\\0"
+
+    monkeypatch.setattr(cli, "_git_output", fake_git_output)
+
+    assert cli.get_git_changed_files(tmp_path) == [
+        "new.py",
+        "shared.py",
+        "tracked.py",
+    ]
+    assert len(calls) == 2
+
+
+def test_get_git_changed_files_handles_unborn_repository(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_git_output(args, _root):
+        calls.append(args)
+        if args[:2] == ["diff", "--name-only"] and "HEAD" in args:
+            raise subprocess.CalledProcessError(128, ["git", *args])
+        if args[:2] == ["diff", "--name-only"]:
+            return "worktree.py\\0"
+        if args[:2] == ["diff", "--cached"]:
+            return "staged.py\\0"
+        return ""
+
+    monkeypatch.setattr(cli, "_git_output", fake_git_output)
+
+    assert cli.get_git_changed_files(tmp_path) == ["staged.py", "worktree.py"]
+    assert len(calls) == 4

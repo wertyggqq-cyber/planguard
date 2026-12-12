@@ -259,32 +259,9 @@ Use Markdown headings for stages and checklist items for tasks. Associate files 
 | `1` | Invalid plan, unknown task, or strict validation found warnings |
 | `2` | Git repository not found or Git changes could not be read |
 
-## Development
+## Contributing
 
-Clone the repository and install the development dependencies:
-
-```bash
-python -m pip install -e ".[test]"
-python -m pytest -q
-```
-
-The CI workflow runs the test suite on Python 3.10–3.13 across Ubuntu, Windows, and macOS. It also builds the Python wheel and smoke-tests the Windows installer.
-
-## Releases
-
-A release is built when a tag matching the version in `pyproject.toml` is pushed (for example, `v0.2.1`). Keep the version in `pyproject.toml` and `planguard/__init__.py` in sync.
-
-```bash
-git tag v0.2.1
-git push origin v0.2.1
-```
-
-GitHub Actions runs the tests, builds the wheel and Windows setup installer, and publishes these release assets:
-
-- `PlanGuard-Setup.exe`
-- `planguard-package.zip`
-- `install.ps1`
-- `install.sh`
+Want to contribute to PlanGuard? See the [contributor guide](CONTRIBUTING.md) for development setup, tests, and release instructions.
 
 ## License
 

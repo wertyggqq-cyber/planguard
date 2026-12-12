@@ -23,6 +23,15 @@ CloseApplications=no
 [Files]
 Source: "..\..\dist\PlanGuard.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+Source: "..\\..\\dist\\PlanGuard-GUI.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Tasks]
+Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительные ярлыки:"
+
+[Icons]
+Name: "{group}\\PlanGuard"; Filename: "{app}\\PlanGuard-GUI.exe"
+Name: "{autodesktop}\\PlanGuard"; Filename: "{app}\\PlanGuard-GUI.exe"; Tasks: desktopicon
+
 [Code]
 function NormalizePathEntry(Value: string): string;
 begin

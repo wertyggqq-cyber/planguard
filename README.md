@@ -11,33 +11,33 @@ A lightweight CLI that connects Markdown tasks to project files, checks Git chan
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[Installation](#installation) · [Quick start](#quick-start) · [Commands](#commands) · [Plan format](#planmd-format)
+[Usage](#usage) · [Installation](#installation) · [Quick start](#quick-start) · [Commands](#commands)
 
 </div>
 
 ---
 
-## PLAN.md format
+## Usage
 
-Write one task per checklist item and attach its file with `[file:"path/to/file"]`.
+Create a `PLAN.md` file in your project root. Add tasks as checklist items and connect each task to a file with `[file:"path"]`.
 
 ```markdown
 # Project plan
 
-## Stage 1: Main features
+## Main features
 - [ ] Create HTML page [file:"index.html"]
 - [ ] Add styles [file:"style.css"]
 - [ ] Build the API [file:"src/api.py"]
-
-## Stage 2: Tests
 - [ ] Add API tests [file:"tests/test_api.py"]
 - [x] Prepare the README [file:"README.md"]
 ```
 
-- Use `- [ ]` for open tasks and `- [x]` for completed tasks. `*` and `+` markers also work.
-- Use `[file:"path"]` for one file or `[files:"path1, path2"]` for multiple files.
-- Paths are relative to the project root. Both `\\` and `/` separators are normalized; filename case is preserved.
-- Each `##` heading starts a new stage. Tasks before the first stage belong to an implicit stage.
+That's the basic format:
+
+- `- [ ]` means the task is not completed; `- [x]` means it is completed.
+- Write the file path inside `[file:"..."]`.
+- Use paths relative to the project root.
+- Each `##` heading starts a new stage. You can also add tasks before the first stage.
 - Checklists inside fenced code blocks are ignored.
 
 ## Why PlanGuard?
@@ -249,7 +249,6 @@ planguard can-complete --task-id 1.1 --files "src/app.py,tests/test_app.py"
 ```
 
 If `--files` is omitted, PlanGuard uses staged, unstaged, and untracked Git changes. This command checks only whether all files associated with the task are present in the change list. It does not verify implementation completeness or test results.
-
 
 ## Exit codes
 

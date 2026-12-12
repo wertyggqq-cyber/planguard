@@ -162,3 +162,25 @@ def test_file_paths_are_normalized_across_separators_and_dot_segments():
         True,
         "Все файлы задачи присутствуют в списке изменений",
     )
+
+
+def test_absolute_windows_plan_paths_match_relative_changed_files():
+    validator = PlanValidator(
+        [
+            {
+                "id": "1.1",
+                "title": "Create HTML page",
+                "done": False,
+                "files": [r"C:\\Users\\werty\\project\\index.html"],
+            },
+            {
+                "id": "1.2",
+                "title": "Add styles",
+                "done": False,
+                "files": [r"C:\\Users\\werty\\project\\style.css"],
+            },
+        ],
+        base_dir=r"C:\\Users\\werty\\project",
+    )
+
+    assert validator.validate_changes(["index.html", "style.css"]) == []

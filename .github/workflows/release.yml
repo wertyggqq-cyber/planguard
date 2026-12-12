@@ -28,6 +28,8 @@ jobs:
           python -m pip install --upgrade pip pyinstaller
           python -m pip install .
           python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard --paths . packaging/windows_entry.py
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --name PlanGuard-GUI --paths . packaging/windows_gui_entry.py
+          python -c "from pathlib import Path; assert Path('dist/PlanGuard-GUI.exe').is_file()"
 
       - name: Smoke-test executable
         shell: pwsh
@@ -65,7 +67,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-setup
-          path: dist/PlanGuard-Setup.exe
+          path: |\n            dist/PlanGuard-Setup.exe\n            dist/PlanGuard-GUI.exe
           if-no-files-found: error
 
   release:

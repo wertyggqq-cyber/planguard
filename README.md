@@ -19,7 +19,7 @@ A lightweight CLI that connects plain-text tasks to project files, checks Git ch
 
 ## Usage
 
-Create a `PLAN.txt` file in your project root. Add tasks as checklist items and connect each task to a file with `[file:"path"]`.
+Create a UTF-8 plain-text file named `PLAN.txt` in your project root. Add tasks as checklist items and connect each task to a file with `[file:"path"]`. The file extension is `.txt`; no Markdown editor is required.
 
 ```markdown
 # Project plan

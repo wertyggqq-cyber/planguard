@@ -98,7 +98,7 @@ def test_task_command_displays_task_details(tmp_path, monkeypatch, capsys):
 
 def test_version_command(capsys):
     assert cli.main(["-version"]) == 0
-    assert "PlanGuard 0.2.2" in capsys.readouterr().out
+    assert "PlanGuard 0.2.3" in capsys.readouterr().out
 
 
 def test_get_git_changed_files_includes_untracked_and_deduplicates(tmp_path, monkeypatch):

@@ -40,7 +40,13 @@ That's the basic format:
 - Each `##` heading starts a new stage. You can also add tasks before the first stage.
 - Checklists inside fenced code blocks are ignored.
 
-## Desktop app\n\nPlanGuard includes a native desktop interface built with Python's Tkinter. It lets you select a project folder and `PLAN.txt`, review task progress, view changed files, and run validation without using a terminal. The Windows installer creates a Start Menu shortcut (and an optional desktop shortcut).\n\nLaunch the app from the Start Menu as **PlanGuard**, or run `planguard-gui` after installing with pip. The CLI remains available as `planguard` for scripts and automation.\n\n## Why PlanGuard?
+## Desktop app
+
+PlanGuard includes a native desktop interface built with Python's Tkinter. It lets you select a project folder and `PLAN.txt`, review task progress, view changed files, and run validation without using a terminal. The Windows installer creates a Start Menu shortcut (and an optional desktop shortcut).
+
+Launch the app from the Start Menu as **PlanGuard**, or run `planguard-gui` after installing with pip. The CLI remains available as `planguard` for scripts and automation.
+
+## Why PlanGuard?
 
 AI coding agents and developers can make changes that drift away from the original implementation plan. PlanGuard adds a simple, file-aware validation step:
 

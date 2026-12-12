@@ -60,8 +60,8 @@ def _iter_non_code_lines(text: str):
         opening_match = _FENCE_OPEN_RE.match(line)
         if opening_match:
             marker, info_string = opening_match.groups()
-            # По правилам Markdown строка с backtick внутри info string
-            # не является корректным открывающим fence из backticks.
+            # Under the Markdown rules, a backtick in the info string makes this
+            # an invalid opening fence made of backticks.
             if marker[0] == "`" and "`" in info_string:
                 yield line
                 continue

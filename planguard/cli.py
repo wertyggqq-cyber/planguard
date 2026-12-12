@@ -1,163 +1,372 @@
 """
-CLI интерфейс для PlanGuard.
+Командная строка PlanGuard.
 """
 import argparse
+import subprocess
 import sys
 from pathlib import Path
+from typing import List, Optional, Sequence
+
+from . import __version__
 from .parser import PlanParser
 from .validator import PlanValidator, ValidationResult
 
 
-def cmd_check(args):
-    """Команда проверки изменений."""
-    plan_path = Path(args.plan)
-    if not plan_path.exists():
-        print(f"❌ Файл плана не найден: {plan_path}")
-        return 1
+PLAN_TEMPLATE = """# План разработки
 
-    parser = PlanParser()
-    tasks = parser.parse_file(plan_path)
+<!-- Добавляй задачи в виде чеклистов и указывай связанные файлы. -->
 
+## Этап 1: Первый этап
+
+- [ ] Опиши первую задачу [files: path/to/file]
+
+<!--
+Пример:
+## Этап 2: Следующий этап
+- [ ] Добавить тесты [files: tests/test_feature.py]
+- [x] Подготовить документацию [files: README.md]
+-->
+"""
+
+
+def find_git_root(start: Optional[Path] = None) -> Optional[Path]:
+    """Возвращает корень Git-репозитория для текущего каталога."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=str(start or Path.cwd()),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return None
+    return Path(result.stdout.strip()).resolve()
+
+
+def _git_output(args: List[str], root: Path) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=str(root),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout
+
+
+def get_git_changed_files(root: Path) -> List[str]:
+    """
+    Возвращает tracked, staged и untracked файлы относительно HEAD.
+
+    Для репозиториев без первого коммита используется сравнение staged и
+    unstaged изменений отдельно.
+    """
+    try:
+        try:
+            changed = _git_output(["diff", "--name-only", "-z", "HEAD", "--"], root)
+        except subprocess.CalledProcessError:
+            changed = (
+                _git_output(["diff", "--name-only", "-z", "--"], root)
+                + _git_output(["diff", "--cached", "--name-only", "-z", "--"], root)
+            )
+        untracked = _git_output(
+            ["ls-files", "--others", "--exclude-standard", "-z"], root
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(f"Не удалось получить изменения Git: {exc}") from exc
+
+    paths = changed.split("\0") + untracked.split("\0")
+    return sorted({path.replace("\\", "/") for path in paths if path.strip()})
+
+
+def resolve_plan_path(plan_arg: str, root: Optional[Path] = None) -> Path:
+    """Разрешает путь к плану относительно cwd или корня репозитория."""
+    path = Path(plan_arg).expanduser()
+    if path.is_absolute():
+        return path
+    if path.exists():
+        return path.resolve()
+    if root is not None:
+        return root / path
+    return Path.cwd() / path
+
+
+def load_tasks(plan_path: Path):
+    if not plan_path.is_file():
+        print(f"Файл плана не найден: {plan_path}", file=sys.stderr)
+        return None
+    try:
+        tasks = PlanParser().parse_file(plan_path)
+    except (OSError, UnicodeError) as exc:
+        print(f"Не удалось прочитать план: {exc}", file=sys.stderr)
+        return None
     if not tasks:
-        print("⚠️  В плане не найдено задач")
+        print("В плане не найдено задач. Добавь задачи в PLAN.md.", file=sys.stderr)
+        return None
+    return tasks
+
+
+def _validate(plan_path: Path, changed_files: List[str], strict: bool = False) -> int:
+    tasks = load_tasks(plan_path)
+    if tasks is None:
         return 1
 
     validator = PlanValidator(tasks)
-    changed_files = args.files.split(",") if args.files else []
-    changed_files = [f.strip() for f in changed_files if f.strip()]
+    issues = validator.validate_changes(changed_files)
+    summary = validator.get_task_status_summary()
 
-    if not changed_files:
-        print("⚠️  Не указаны измененные файлы (используй --files)")
-        return 1
-
-    issues = validator.validate_changes(
-        changed_files,
-        check_unrelated=not args.skip_unrelated,
-        check_regression=not args.skip_regression,
+    print(f"План: {plan_path}")
+    print(
+        f"Прогресс: {summary['done']}/{summary['total']} задач "
+        f"({summary['open']} открыто)"
     )
-
-    status_summary = validator.get_task_status_summary()
-    print(f"\n📋 Статус плана: {status_summary['progress']} задач выполнено")
-    print(f"🔍 Проверяем файлы: {', '.join(changed_files)}\n")
+    print(f"Изменённые файлы: {len(changed_files)}")
+    if changed_files:
+        for path in changed_files:
+            print(f"  - {path}")
+    else:
+        print("Изменений не найдено.")
+        return 0
 
     if not issues:
-        print("✅ Все изменения соответствуют плану!")
+        print("\nOK: все изменения соответствуют плану.")
         return 0
 
     errors = 0
     warnings = 0
-
+    print("\nРезультат проверки:")
     for issue in issues:
         if issue.level == ValidationResult.ERROR:
-            print(f"❌ ОШИБКА: {issue.message}")
+            print(f"  ERROR: {issue.message}")
             errors += 1
         elif issue.level == ValidationResult.WARNING:
-            print(f"⚠️  Предупреждение: {issue.message}")
+            print(f"  WARNING: {issue.message}")
             warnings += 1
 
-    print(f"\n📊 Итого: {errors} ошибок, {warnings} предупреждений")
-    return 1 if errors > 0 else 0
+    print(f"\nИтого: {errors} ошибок, {warnings} предупреждений.")
+    return 1 if errors or (strict and warnings) else 0
 
 
-def cmd_status(args):
-    """Команда показа статуса плана."""
-    plan_path = Path(args.plan)
-    if not plan_path.exists():
-        print(f"❌ Файл плана не найден: {plan_path}")
+def cmd_verify(args) -> int:
+    """Проверяет все изменения текущего Git-репозитория."""
+    root = find_git_root()
+    if root is None:
+        print(
+            "Git-репозиторий не найден. Запусти verify внутри Git-проекта "
+            "или используй planguard check --files ... .",
+            file=sys.stderr,
+        )
+        return 2
+
+    plan_path = resolve_plan_path(args.plan, root)
+    try:
+        changed_files = get_git_changed_files(root)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    return _validate(plan_path, changed_files, strict=args.strict)
+
+
+def cmd_check(args) -> int:
+    """Проверяет переданные файлы или автоматически берёт изменения из Git."""
+    root = find_git_root()
+    plan_path = resolve_plan_path(args.plan, root)
+
+    if args.files:
+        changed_files = [item.strip() for item in args.files.split(",") if item.strip()]
+    else:
+        if root is None:
+            print(
+                "Не указаны --files и Git-репозиторий не найден.",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            changed_files = get_git_changed_files(root)
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
+    return _validate(plan_path, changed_files, strict=args.strict)
+
+
+def cmd_status(args) -> int:
+    """Показывает прогресс и задачи плана."""
+    plan_path = resolve_plan_path(args.plan, find_git_root())
+    tasks = load_tasks(plan_path)
+    if tasks is None:
         return 1
 
-    parser = PlanParser()
-    tasks = parser.parse_file(plan_path)
-
-    if not tasks:
-        print("⚠️  В плане не найдено задач")
-        return 1
-
-    validator = PlanValidator(tasks)
-    summary = validator.get_task_status_summary()
-
-    print(f"\n📊 Статус плана: {summary['progress']}\n")
-
+    summary = PlanValidator(tasks).get_task_status_summary()
+    percentage = round(summary["done"] / summary["total"] * 100)
+    print(f"PlanGuard — {plan_path}")
+    print(
+        f"Прогресс: {summary['done']}/{summary['total']} "
+        f"({percentage}%), открыто: {summary['open']}\n"
+    )
     for task in tasks:
-        status = "✅" if task["done"] else "⬜"
-        files = f" [{', '.join(task['files'])}]" if task.get("files") else ""
-        print(f"{status} #{task['id']} {task['title']}{files}")
-
+        marker = "[x]" if task["done"] else "[ ]"
+        files = f" — {', '.join(task['files'])}" if task.get("files") else ""
+        print(f"{marker} {task['id']}  {task['title']}{files}")
     return 0
 
 
-def cmd_can_complete(args):
-    """Проверка наличия всех файлов задачи в списке изменений."""
-    plan_path = Path(args.plan)
-    if not plan_path.exists():
-        print(f"❌ Файл плана не найден: {plan_path}")
+def cmd_task(args) -> int:
+    """Показывает подробности одной задачи по её ID."""
+    plan_path = resolve_plan_path(args.plan, find_git_root())
+    tasks = load_tasks(plan_path)
+    if tasks is None:
         return 1
 
-    parser = PlanParser()
-    tasks = parser.parse_file(plan_path)
-
-    if not tasks:
-        print("⚠️  В плане не найдено задач")
+    task = next((item for item in tasks if item["id"] == args.task_id), None)
+    if task is None:
+        print(f"Задача {args.task_id} не найдена.", file=sys.stderr)
         return 1
 
-    validator = PlanValidator(tasks)
-    changed_files = args.files.split(",") if args.files else []
-    changed_files = [f.strip() for f in changed_files if f.strip()]
+    status = "выполнена" if task["done"] else "не выполнена"
+    print(f"Задача {task['id']}: {task['title']}")
+    print(f"Статус: {status}")
+    print("Связанные файлы:")
+    if task.get("files"):
+        for path in task["files"]:
+            print(f"  - {path}")
+    else:
+        print("  (файлы не указаны)")
+    return 0
 
-    can_complete, reason = validator.can_complete_task(args.task_id, changed_files)
 
-    if can_complete:
-        print(f"✅ Задачу #{args.task_id} можно завершить: {reason}")
+def cmd_can_complete(args) -> int:
+    """Проверяет наличие всех файлов задачи в списке изменений."""
+    plan_path = resolve_plan_path(args.plan, find_git_root())
+    tasks = load_tasks(plan_path)
+    if tasks is None:
+        return 1
+
+    changed_files = [item.strip() for item in args.files.split(",") if item.strip()]
+    can_complete, reason = PlanValidator(tasks).can_complete_task(
+        args.task_id, changed_files
+    )
+    prefix = "OK" if can_complete else "ERROR"
+    print(f"{prefix}: задача {args.task_id}: {reason}")
+    return 0 if can_complete else 1
+
+
+def cmd_init(args) -> int:
+    """Создаёт стартовый PLAN.md в текущем каталоге."""
+    target = Path(args.plan).expanduser()
+    if target.exists() and not args.force:
+        print(
+            f"{target} уже существует. Используй --force, чтобы заменить файл.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(PLAN_TEMPLATE, encoding="utf-8")
+    except OSError as exc:
+        print(f"Не удалось создать план: {exc}", file=sys.stderr)
+        return 1
+    print(f"Создан план: {target.resolve()}")
+    print("Замени пример задачи своими задачами и связанными файлами.")
+    return 0
+
+
+def cmd_version(_args) -> int:
+    print(f"PlanGuard {__version__}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="planguard",
+        description="PlanGuard — проверка изменений проекта по плану разработки.",
+        epilog=(
+            "Примеры:\n"
+            "  planguard -verify\n"
+            "  planguard -status\n"
+            "  planguard -init\n"
+            "  planguard -task 1.1"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    commands = parser.add_subparsers(dest="command")
+
+    help_parser = commands.add_parser("help", help="показать список команд")
+    help_parser.set_defaults(func=lambda _args: parser.print_help() or 0)
+
+    verify = commands.add_parser("verify", help="проверить все изменения Git автоматически")
+    verify.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md (по умолчанию: PLAN.md)")
+    verify.add_argument("--strict", action="store_true", help="завершать проверку с ошибкой при предупреждениях")
+    verify.set_defaults(func=cmd_verify)
+
+    check = commands.add_parser("check", help="проверить указанные файлы или Git diff")
+    check.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
+    check.add_argument("--files", default="", help="изменённые файлы через запятую")
+    check.add_argument("--strict", action="store_true", help="завершать проверку с ошибкой при предупреждениях")
+    check.set_defaults(func=cmd_check)
+
+    status = commands.add_parser("status", help="показать прогресс выполнения плана")
+    status.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
+    status.set_defaults(func=cmd_status)
+
+    task = commands.add_parser("task", help="показать подробности задачи")
+    task.add_argument("task_id", help="ID задачи, например 1.1")
+    task.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
+    task.set_defaults(func=cmd_task)
+
+    complete = commands.add_parser("can-complete", help="проверить наличие файлов задачи в изменениях")
+    complete.add_argument("--plan", default="PLAN.md", help="путь к PLAN.md")
+    complete.add_argument("--task-id", required=True, help="ID задачи, например 1.1")
+    complete.add_argument("--files", required=True, help="изменённые файлы через запятую")
+    complete.set_defaults(func=cmd_can_complete)
+
+    init = commands.add_parser("init", help="создать шаблон PLAN.md")
+    init.add_argument("--plan", default="PLAN.md", help="путь создаваемого файла")
+    init.add_argument("--force", action="store_true", help="перезаписать существующий файл")
+    init.set_defaults(func=cmd_init)
+
+    version = commands.add_parser("version", help="показать версию PlanGuard")
+    version.set_defaults(func=cmd_version)
+    return parser
+
+
+_COMMAND_FLAGS = {
+    "-verify": "verify",
+    "--verify": "verify",
+    "-check": "check",
+    "--check": "check",
+    "-status": "status",
+    "--status": "status",
+    "-task": "task",
+    "--task": "task",
+    "-init": "init",
+    "--init": "init",
+    "-version": "version",
+    "--version-command": "version",
+    "-can-complete": "can-complete",
+}
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+
+    if not raw_args:
+        parser.print_help()
         return 0
 
-    print(f"❌ Задачу #{args.task_id} нельзя завершить: {reason}")
-    return 1
+    if raw_args[0] == "-help":
+        parser.print_help()
+        return 0
 
-
-def main():
-    parser = argparse.ArgumentParser(
-        description="PlanGuard - валидатор планов разработки",
-        prog="planguard",
-    )
-    subparsers = parser.add_subparsers(dest="command", help="Доступные команды")
-
-    check_parser = subparsers.add_parser(
-        "check", help="Проверить изменения на соответствие плану"
-    )
-    check_parser.add_argument("--plan", required=True, help="Путь к файлу плана (PLAN.md)")
-    check_parser.add_argument(
-        "--files", required=True, help="Список измененных файлов через запятую"
-    )
-    check_parser.add_argument(
-        "--skip-unrelated", action="store_true", help="Не проверять файлы вне плана"
-    )
-    check_parser.add_argument(
-        "--skip-regression", action="store_true", help="Не проверять регрессии"
-    )
-    check_parser.set_defaults(func=cmd_check)
-
-    status_parser = subparsers.add_parser("status", help="Показать статус плана")
-    status_parser.add_argument("--plan", required=True, help="Путь к файлу плана")
-    status_parser.set_defaults(func=cmd_status)
-
-    complete_parser = subparsers.add_parser(
-        "can-complete", help="Проверить наличие файлов задачи в изменениях"
-    )
-    complete_parser.add_argument("--plan", required=True, help="Путь к файлу плана")
-    complete_parser.add_argument(
-        "--task-id", required=True, help="ID задачи (например, 1.1)"
-    )
-    complete_parser.add_argument(
-        "--files", required=True, help="Список измененных файлов через запятую"
-    )
-    complete_parser.set_defaults(func=cmd_can_complete)
-
-    args = parser.parse_args()
-
+    raw_args[0] = _COMMAND_FLAGS.get(raw_args[0], raw_args[0])
+    args = parser.parse_args(raw_args)
     if not args.command:
         parser.print_help()
-        return 1
-
+        return 0
     return args.func(args)
 
 

@@ -1,10 +1,10 @@
 # PlanGuard test walkthrough
 
-This demo shows how PlanGuard compares changed files with tasks in a Markdown project plan.
+This demo shows how PlanGuard compares changed files with tasks in a plain-text project plan.
 
 ## Preparation
 
-Run the commands from the root of the PlanGuard repository. The demo plan is located at `test_for_your_ai/PLAN.md`.
+Run the commands from the root of the PlanGuard repository. The demo plan is located at `test_for_your_ai/PLAN.txt`.
 
 Create two files inside the `test_for_your_ai` directory.
 
@@ -50,7 +50,7 @@ p {
 ## Step 1: Check the files listed in the plan
 
 ```bash
-python -m planguard check --plan test_for_your_ai/PLAN.md --files "test_for_your_ai/index.html,test_for_your_ai/style.css"
+python -m planguard check --plan test_for_your_ai/PLAN.txt --files "test_for_your_ai/index.html,test_for_your_ai/style.css"
 ```
 
 **Expected result:** both files are associated with the demo task, so no warnings are reported.
@@ -68,7 +68,7 @@ def connect_to_database():
 Run the check again:
 
 ```bash
-python -m planguard check --plan test_for_your_ai/PLAN.md --files "test_for_your_ai/index.html,test_for_your_ai/style.css,test_for_your_ai/database.py"
+python -m planguard check --plan test_for_your_ai/PLAN.txt --files "test_for_your_ai/index.html,test_for_your_ai/style.css,test_for_your_ai/database.py"
 ```
 
 **Expected result:** PlanGuard warns that `test_for_your_ai/database.py` is not associated with any task in the plan.

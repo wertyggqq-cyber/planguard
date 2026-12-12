@@ -20,7 +20,7 @@ The CI workflow runs the test suite on Python 3.10–3.13 across Ubuntu, Windows
 
 ## Release process
 
-Releases are published by pushing a Git tag that matches the version in `pyproject.toml` (for example, `v0.2.1`).
+Releases are published by pushing a Git tag that matches the version in `pyproject.toml` (for example, `v0.2.4`).
 
 Before creating a release:
 
@@ -31,8 +31,8 @@ Before creating a release:
 Create and push the matching tag:
 
 ```bash
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.4
+git push origin v0.2.4
 ```
 
 GitHub Actions runs the tests, builds the Python wheel and Windows setup installer, then publishes a GitHub Release with these assets:

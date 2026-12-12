@@ -1,199 +1,185 @@
-# PlanGuard 🛡️
+# PlanGuard
 
-**Умный валидатор планов разработки для AI-агентов и команд.**
+**CLI-инструмент для проверки изменений проекта на соответствие плану разработки.**
 
-PlanGuard проверяет, что изменения кода соответствуют вашему плану. Он не дает агенту (или разработчику) лезть не в те файлы, забывать задачи или ломать уже сделанное.
+PlanGuard связывает задачи из Markdown-плана с файлами проекта, проверяет Git-изменения, показывает прогресс и предупреждает о файлах вне плана или изменениях в файлах завершённых задач.
 
-## 🎯 Что умеет
+## Возможности
 
-- ✅ Читает планы в формате Markdown (чеклисты GitHub Issues)
-- ✅ Проверяет изменения файлов на соответствие задачам
-- ✅ Предупреждает о "левых" файлах вне плана
-- ✅ Detects регрессии в выполненных задачах
-- ✅ Показывает статус выполнения плана
-- ✅ Проверяет, можно ли завершить задачу
+- Автоматически находит Git-репозиторий и изменённые файлы.
+- Учитывает staged, unstaged и untracked файлы.
+- Проверяет изменения по связям файлов с задачами в PLAN.md.
+- Показывает общий статус и подробности задач.
+- Создаёт шаблон плана.
+- Работает в Windows, Linux и macOS.
 
-## 🚀 Быстрый старт
+## Установка
 
-### 1. Клонируй репозиторий
+Требуется Python 3.10+ и Git.
 
-```bash
-git clone https://github.com/wertyggqq-cyber/planguard.git
-cd planguard
+### Windows (PowerShell)
+
+Открой PowerShell и выполни:
+
+```powershell
+irm https://raw.githubusercontent.com/wertyggqq-cyber/planguard/main/install.ps1 | iex
 ```
 
-### 2. Запуск без установки
+Установщик создаёт отдельное виртуальное окружение в LocalAppData, добавляет команду planguard в пользовательский PATH и не изменяет системный Python.
 
-PlanGuard не требует сторонних зависимостей во время выполнения:
+После установки открой новый терминал:
 
-```bash
-# Посмотреть статус плана
-python -m planguard status --plan examples/PLAN.md
-
-# Проверить изменения
-python -m planguard check --plan examples/PLAN.md --files "index.html,style.css"
-
-# Проверить, можно ли завершить задачу
-python -m planguard can-complete --plan examples/PLAN.md --task-id 1.1 --files "index.html"
+```powershell
+planguard -help
 ```
 
-### 3. Установка как пакет
+### Linux
 
 ```bash
-python -m pip install -e .
-planguard status --plan examples/PLAN.md
+curl -fsSL https://raw.githubusercontent.com/wertyggqq-cyber/planguard/main/install.sh | bash
 ```
 
-### 4. Разработка и тесты
+### macOS
 
-Для запуска тестов установи дополнительную зависимость:
+```bash
+curl -fsSL https://raw.githubusercontent.com/wertyggqq-cyber/planguard/main/install.sh | bash
+```
+
+Установщик Linux/macOS создаёт отдельное окружение в `~/.local/share/planguard`, устанавливает команду в `~/.local/bin` и добавляет этот каталог в профиль shell при необходимости. Открой новый терминал после установки.
+
+### Установка вручную
+
+Из клонированного репозитория:
+
+```bash
+python -m pip install .
+```
+
+Или непосредственно из GitHub:
+
+```bash
+python -m pip install git+https://github.com/wertyggqq-cyber/planguard.git
+```
+
+Для разработки и запуска тестов:
 
 ```bash
 python -m pip install -e ".[test]"
 python -m pytest -q
 ```
 
-## 📝 Формат плана
+## Быстрый старт
 
-Создай файл `PLAN.md` в корне проекта:
+Перейди в корень своего Git-проекта и создай план:
+
+```bash
+planguard -init
+```
+
+Отредактируй PLAN.md: добавь реальные задачи и файлы, которые они затрагивают. Затем запускай автоматическую проверку:
+
+```bash
+planguard -verify
+```
+
+PlanGuard сам определит корень Git-репозитория и проверит staged, unstaged и untracked изменения относительно HEAD.
+
+## Команды
+
+Команды доступны как в привычном формате с именем, так и в коротком формате с одним дефисом. Например, `planguard verify` и `planguard -verify` выполняют одно и то же.
+
+| Команда | Назначение |
+|---|---|
+| `planguard -help` или `planguard --help` | Список команд и подсказки |
+| `planguard -verify` | Автоматическая проверка Git-изменений |
+| `planguard -status` | Прогресс и список задач |
+| `planguard -task 1.1` | Подробности конкретной задачи |
+| `planguard -check` | Проверка файлов из Git diff или заданного списка |
+| `planguard -init` | Создать шаблон PLAN.md |
+| `planguard -can-complete` | Проверить наличие файлов для завершения задачи |
+| `planguard -version` | Показать версию |
+
+### verify
+
+```bash
+planguard -verify
+planguard verify --plan docs/PLAN.md
+planguard verify --strict
+```
+
+По умолчанию предупреждения не завершают команду с ошибкой. Флаг `--strict` меняет это поведение: предупреждения также приводят к ненулевому коду завершения.
+
+### check
+
+Автоматически получает изменённые файлы из Git, если `--files` не передан:
+
+```bash
+planguard -check
+planguard check --plan PLAN.md --files "src/app.py,tests/test_app.py"
+```
+
+### status и task
+
+```bash
+planguard -status
+planguard status --plan docs/PLAN.md
+planguard -task 1.1
+```
+
+### init
+
+Создаёт PLAN.md и не перезаписывает существующий файл без явного подтверждения через флаг:
+
+```bash
+planguard -init
+planguard init --plan docs/PLAN.md
+planguard init --force
+```
+
+### can-complete
+
+```bash
+planguard can-complete --task-id 1.1 --files "src/app.py,tests/test_app.py"
+```
+
+Эта команда проверяет только наличие всех связанных с задачей файлов в переданном списке. Она не анализирует содержимое кода и не подтверждает прохождение тестов.
+
+## Формат PLAN.md
 
 ```markdown
 # План разработки
 
-## Этап 1: Главная страница
-- [ ] Создать index.html [files: index.html]
-- [ ] Добавить стили [files: style.css]
+## Этап 1: Основные функции
+- [ ] Создать API [files: src/api.py]
+- [ ] Добавить тесты [files: tests/test_api.py]
 
-## Этап 2: Контакты
-- [x] Создать contacts.html [files: contacts.html]
-- [ ] Добавить форму [files: contacts.html, form.js]
+## Этап 2: Документация
+- [x] Подготовить README [files: README.md]
 ```
 
-**Правила:**
+Правила:
 
-- Используй чекбоксы `- [ ]` (открыто) и `- [x]` (выполнено). Также поддерживаются маркеры `*` и `+`.
-- Добавляй `[files: ...]` в задачу, чтобы связать её с файлами.
-- Группируй задачи по этапам через заголовки `##`.
-- Задачи до первого заголовка `##` попадают в неявный этап «Без этапа».
+- Используй чекбоксы `- [ ]` и `- [x]`. Также поддерживаются маркеры `*` и `+`.
+- Указывай связанные файлы через `[files: path/to/file]`.
+- Заголовки второго уровня `##` обозначают этапы.
+- Задачи до первого этапа попадают в неявный этап «Без этапа».
 - Чеклисты внутри fenced code blocks не считаются задачами.
 
-## 🧪 Примеры использования
+## Коды завершения
 
-### Проверка изменений
+- `0` — проверка выполнена успешно.
+- `1` — ошибка плана, неизвестная задача или строгая проверка с предупреждениями.
+- `2` — Git-репозиторий не найден или не удалось прочитать Git-изменения.
 
-```bash
-# Всё ок - файлы соответствуют задаче
-python -m planguard check --plan PLAN.md --files "index.html,style.css"
-# ✅ Все изменения соответствуют плану!
-
-# Предупреждение - файл вне плана
-python -m planguard check --plan PLAN.md --files "index.html,database.py"
-# ⚠️  Предупреждение: Файл 'database.py' не указан ни в одной задаче плана
-
-# Предупреждение - файл связан только с выполненными задачами
-python -m planguard check --plan PLAN.md --files "contacts.html"
-# ⚠️  Предупреждение: Файл 'contacts.html' относится к выполненной задаче #2.1
-```
-
-### Статус плана
+## Разработка
 
 ```bash
-python -m planguard status --plan PLAN.md
+python -m pip install -e ".[test]"
+python -m pytest -q
 ```
 
-Пример вывода:
+CI проверяет Python 3.10, 3.11, 3.12 и 3.13.
 
-```
-📊 Статус плана: 1/6
-
-⬜ #1.1 Создать index.html [index.html]
-⬜ #1.2 Добавить стили [style.css]
-✅ #2.1 Создать contacts.html [contacts.html]
-⬜ #2.2 Добавить форму [contacts.html, form.js]
-⬜ #3.1 Написать тесты для главной [tests/test_main.py]
-⬜ #3.2 Написать тесты для формы [tests/test_form.py]
-```
-
-### Проверка завершения задачи
-
-```bash
-python -m planguard can-complete --plan PLAN.md --task-id 1.1 --files "index.html"
-# ✅ Задачу #1.1 можно завершить: Все файлы задачи присутствуют в списке изменений
-```
-
-**Важно:** `can-complete` проверяет только то, что все файлы, связанные с задачей, присутствуют в переданном списке изменений. Он не проверяет содержимое кода, полноту реализации или прохождение тестов.
-
-## 🔧 Команды
-
-| Команда | Описание |
-|---------|----------|
-| `status` | Показать статус всех задач плана |
-| `check` | Проверить изменения на соответствие плану |
-| `can-complete` | Проверить наличие связанных файлов в списке изменений |
-
-### Опции `check`
-
-- `--plan` — путь к файлу плана (обязательно)
-- `--files` — список изменённых файлов через запятую (обязательно)
-- `--skip-unrelated` — не проверять файлы вне плана
-- `--skip-regression` — не проверять регрессии
-
-## 🤖 Интеграция с AI-агентами
-
-PlanGuard можно использовать как "стража" для AI-агентов:
-
-1. **Cursor / Cline / Copilot**: запускай `planguard check` перед коммитом.
-2. **GitHub Actions**: используй CLI в CI/CD.
-3. **Pre-commit hook**: автоматическая проверка при каждом коммите.
-
-### Пример pre-commit hook
-
-Создай файл `.git/hooks/pre-commit`:
-
-```bash
-#!/bin/bash
-CHANGED_FILES=$(git diff --cached --name-only | tr '\\n' ',')
-python -m planguard check --plan PLAN.md --files "$CHANGED_FILES"
-```
-
-## 📦 Структура проекта
-
-```
-planguard/
-├── planguard/
-│   ├── __init__.py
-│   ├── __main__.py
-│   ├── parser.py
-│   ├── validator.py
-│   └── cli.py
-├── tests/
-│   ├── test_parser.py
-│   └── test_validator.py
-├── examples/
-│   └── PLAN.md
-├── .github/
-│   └── workflows/
-│       └── tests.yml
-├── pyproject.toml
-└── README.md
-```
-
-## 🗺️ Roadmap
-
-- [ ] GitHub Action для автоматической проверки PR
-- [ ] Поддержка нескольких языков (не только Python)
-- [ ] Интеграция с GitHub API через MCP
-- [ ] Web UI для визуализации плана
-- [ ] Поддержка кастомных правил валидации
-
-## 🤝 Contributing
-
-Pull requests приветствуются! Для крупных изменений сначала открой issue.
-
-## 📄 License
+## License
 
 MIT
-
----
-
-**Сделано с помощью AI-агента Qwen + GitHub MCP** 🤖

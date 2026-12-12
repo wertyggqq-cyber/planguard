@@ -406,7 +406,21 @@ _COMMAND_FLAGS = {
 }
 
 
+def _configure_output_encoding() -> None:
+    """Avoid UnicodeEncodeError in Windows consoles with legacy code pages."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="backslashreplace")
+        except (OSError, TypeError, ValueError):
+            # Some wrapped/captured streams do not support reconfiguration.
+            pass
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _configure_output_encoding()
     raw_args = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
 

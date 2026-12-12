@@ -1,3 +1,4 @@
+import io
 import json
 import subprocess
 
@@ -182,3 +183,17 @@ def test_verify_json_reports_warning_and_strict_exit_code(tmp_path, monkeypatch,
     assert payload["ok"] is False
     assert payload["counts"]["warnings"] == 1
     assert payload["exit_code"] == 1
+
+
+
+def test_help_handles_legacy_windows_console_encoding(monkeypatch):
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(cli.sys, "stdout", stream)
+
+    assert cli.main(["-help"]) == 0
+    stream.flush()
+    output = buffer.getvalue().decode("cp1252")
+    stream.detach()
+
+    assert "\\u" in output

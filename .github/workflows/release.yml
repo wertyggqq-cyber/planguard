@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build and publish (for example v0.3.0)"
+        description: "Release tag to build and publish (for example v0.3.0)"
         required: true
         type: string
 
@@ -26,14 +26,14 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && 'main' || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Build standalone Windows executable
+      - name: Build standalone Windows executables
         run: |
           python -m pip install --upgrade pip pyinstaller
           python -m pip install .
@@ -73,18 +73,108 @@ jobs:
             throw "PlanGuard-Setup.exe was not created."
           }
 
-      - name: Upload Windows installer artifact
+      - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
-          name: windows-setup
+          name: windows-build
           path: |
             dist/PlanGuard-Setup.exe
+            dist/PlanGuard.exe
             dist/PlanGuard-GUI.exe
           if-no-files-found: error
 
+  linux-build:
+    name: Build Linux CLI and GUI
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && 'main' || github.ref }}
+
+      - name: Install Tkinter build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build standalone Linux executables
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          python -m pip install .
+          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard --paths . packaging/windows_entry.py
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --name PlanGuard-GUI --paths . packaging/windows_gui_entry.py
+          mkdir -p package
+          cp dist/PlanGuard dist/PlanGuard-GUI package/
+          tar -czf dist/PlanGuard-linux-x86_64.tar.gz -C package .
+
+      - name: Smoke-test Linux CLI
+        run: |
+          ./dist/PlanGuard --version
+          ./dist/PlanGuard -help
+
+      - name: Upload Linux build
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-build
+          path: dist/PlanGuard-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  macos-build:
+    name: Build macOS CLI and GUI
+    runs-on: macos-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && 'main' || github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build standalone macOS CLI and GUI app
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          python -m pip install .
+          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard --paths . packaging/windows_entry.py
+          python -m PyInstaller --clean --noconfirm --windowed --name PlanGuard-GUI --paths . packaging/windows_gui_entry.py
+          mkdir -p package
+          cp dist/PlanGuard package/
+          ditto dist/PlanGuard-GUI.app package/PlanGuard-GUI.app
+          ditto -c -k --sequesterRsrc --keepParent package dist/PlanGuard-macos.zip
+
+      - name: Smoke-test macOS CLI
+        run: |
+          ./dist/PlanGuard --version
+          ./dist/PlanGuard -help
+
+      - name: Upload macOS build
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build
+          path: dist/PlanGuard-macos.zip
+          if-no-files-found: error
+
   release:
-    name: Test, build, and publish
-    needs: windows-installer
+    name: Test, package, and publish
+    needs:
+      - windows-installer
+      - linux-build
+      - macos-build
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -92,7 +182,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && 'main' || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -101,7 +191,7 @@ jobs:
 
       - name: Verify that the tag matches the package version
         run: |
-          python -c "import os, tomllib; version = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; tag = os.environ['RELEASE_TAG'].removeprefix('v'); assert tag == version, f'Tag {tag} does not match pyproject version {version}'"
+          python -c "import os, tomllib; version = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; tag = os.environ['RELEASE_TAG'].removeprefix('v'); assert tag == version, f'Tag {tag} does not match package version {version}'"
 
       - name: Install build and test dependencies
         run: |
@@ -118,23 +208,39 @@ jobs:
         run: |
           python -c "import glob, zipfile; from pathlib import Path; wheels = glob.glob('dist/*.whl'); assert len(wheels) == 1, f'Expected one wheel, found: {wheels}'; archive = zipfile.ZipFile('dist/planguard-package.zip', 'w', zipfile.ZIP_DEFLATED); archive.write(wheels[0], Path(wheels[0]).name); archive.close()"
 
-      - name: Download Windows setup installer
+      - name: Download Windows build
         uses: actions/download-artifact@v4
         with:
-          name: windows-setup
-          path: dist
+          name: windows-build
+          path: dist/windows
+
+      - name: Download Linux build
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-build
+          path: dist/linux
+
+      - name: Download macOS build
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-build
+          path: dist/macos
 
       - name: Publish GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
           name: PlanGuard ${{ env.RELEASE_TAG }}
           tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: main
           generate_release_notes: true
           make_latest: true
           fail_on_unmatched_files: true
           files: |
-            dist/PlanGuard-Setup.exe
-            dist/PlanGuard-GUI.exe
+            dist/windows/PlanGuard-Setup.exe
+            dist/windows/PlanGuard.exe
+            dist/windows/PlanGuard-GUI.exe
+            dist/linux/PlanGuard-linux-x86_64.tar.gz
+            dist/macos/PlanGuard-macos.zip
             dist/planguard-package.zip
             install.ps1
             install.sh

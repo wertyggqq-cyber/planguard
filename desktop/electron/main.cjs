@@ -177,8 +177,16 @@ function withProtectionStorage(payload) {
   const canonicalPath = fs.realpathSync(projectPath);
   const normalizedPath = process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
   const projectKey = crypto.createHash("sha256").update(normalizedPath, "utf8").digest("hex");
-  const protectionDir = path.join(app.getPath("userData"), "protection", projectKey);
-  return { ...payload, protection_dir: protectionDir };
+  const userDataDir = app.getPath("userData");
+  const protectionDir = path.join(userDataDir, "protection", projectKey);
+  const protectionKeyFile = path.join(
+    userDataDir, "protection-keys", `${projectKey}.key`
+  );
+  return {
+    ...payload,
+    protection_dir: protectionDir,
+    protection_key_file: protectionKeyFile
+  };
 }
 
 function registerIpcHandlers() {

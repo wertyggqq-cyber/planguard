@@ -1405,3 +1405,14 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .plan-task-builder { grid-template-columns: minmax(0, 1fr); }
   .plan-task-builder .paths-field { grid-column: auto; }
 }
+
+
+.task-files-cell { display: grid; gap: 5px; }
+.task-path-state {
+  display: block;
+  color: var(--green);
+  font-size: 8px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.task-path-state.missing { color: var(--amber); }

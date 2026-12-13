@@ -55,6 +55,7 @@ const TEXT = {
     task_completed: "Задача отмечена выполненной; снимок обязательных путей сохранён.",
     task_reopened: "Задача снова открыта.", plan_saved: "PLAN.txt сохранён.",
     auto_refresh: "Автообновление каждые 5 секунд",
+    paths_present: "Все обязательные пути найдены", paths_missing: "Не найдены: {paths}",
     empty_plan_title: "Нет задач для отображения", empty_files_title: "Изменённых файлов пока нет"
   },
   en: {
@@ -113,6 +114,7 @@ const TEXT = {
     task_completed: "Task marked complete; a snapshot of required paths was saved.",
     task_reopened: "Task reopened.", plan_saved: "PLAN.txt saved.",
     auto_refresh: "Auto-refresh every 5 seconds",
+    paths_present: "All required paths are present", paths_missing: "Missing: {paths}",
     empty_plan_title: "No tasks to display", empty_files_title: "No changed files yet"
   }
 };
@@ -265,7 +267,23 @@ function renderTasks(tasks, summary) {
     const titleCell = document.createElement("td");
     titleCell.textContent = task.title || "";
     const filesCell = document.createElement("td");
-    filesCell.textContent = Array.isArray(task.files) ? task.files.join(", ") : "";
+    filesCell.className = "task-files-cell";
+    const paths = Array.isArray(task.files) ? task.files : [];
+    const fileNames = document.createElement("span");
+    fileNames.textContent = paths.join(", ");
+    filesCell.appendChild(fileNames);
+    if (paths.length) {
+      const pathState = document.createElement("small");
+      pathState.className = "task-path-state " + (task.paths_present ? "ready" : "missing");
+      pathState.textContent = task.paths_present
+        ? t("paths_present")
+        : t("paths_missing").replace("{paths}", (task.missing_paths || []).join(", "));
+      filesCell.appendChild(pathState);
+      if (!task.done && !task.paths_present) {
+        checkbox.disabled = true;
+        checkbox.title = pathState.textContent;
+      }
+    }
 
     row.append(statusCell, idCell, titleCell, filesCell);
     body.appendChild(row);

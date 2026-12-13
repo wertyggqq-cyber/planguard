@@ -1,0 +1,250 @@
+"""Local snapshots for files and folders belonging to completed plan tasks.
+
+Snapshots are stored inside the project under .planguard/ and are excluded from
+normal project scans. They provide detection and recovery; they do not prevent
+other processes from writing to the project directory.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any
+
+
+STATE_DIR = ".planguard"
+STATE_FILE = "protected.json"
+IGNORED_DIRS = {".git", ".planguard", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+
+
+def _inside_project(project: Path, value: str) -> tuple[Path, str]:
+    raw = str(value or "").strip().replace("\\", "/")
+    if not raw:
+        raise ValueError("A protected path cannot be empty.")
+    candidate = Path(raw).expanduser()
+    target = candidate.resolve() if candidate.is_absolute() else (project / candidate).resolve()
+    try:
+        relative = target.relative_to(project.resolve()).as_posix()
+    except ValueError as exc:
+        raise ValueError("Protected paths must stay inside the selected project folder.") from exc
+    if relative in {"", "."} or relative.split("/")[0] == STATE_DIR:
+        raise ValueError("The project root and PlanGuard's own data cannot be protected as task paths.")
+    return target, relative
+
+
+def _state_path(project: Path) -> Path:
+    return project / STATE_DIR / STATE_FILE
+
+
+def _load_state(project: Path) -> dict[str, Any]:
+    path = _state_path(project)
+    if not path.is_file():
+        return {"tasks": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The PlanGuard protection manifest is unreadable.") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("tasks", {}), dict):
+        raise RuntimeError("The PlanGuard protection manifest has an invalid format.")
+    data.setdefault("tasks", {})
+    return data
+
+
+def _write_state(project: Path, state: dict[str, Any]) -> None:
+    path = _state_path(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _walk_directory(root: Path, project: Path):
+    for current, directories, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        directories[:] = [
+            name for name in sorted(directories)
+            if name not in IGNORED_DIRS and not (current_path / name).is_symlink()
+        ]
+        for name in directories:
+            directory = current_path / name
+            yield directory, "directory"
+        for name in sorted(filenames):
+            file_path = current_path / name
+            if not file_path.is_symlink():
+                yield file_path, "file"
+
+
+def create_task_snapshot(project: Path, task: dict[str, Any]) -> dict[str, Any] | None:
+    """Snapshot all declared files/folders for a task before marking it completed."""
+    project = project.resolve()
+    declared = list(dict.fromkeys(task.get("files") or []))
+    if not declared:
+        return None
+
+    targets = []
+    missing = []
+    for value in declared:
+        target, relative = _inside_project(project, value)
+        if not target.exists():
+            missing.append(relative)
+            continue
+        if target.is_symlink():
+            raise ValueError("Symbolic links cannot be protected: " + relative)
+        if not (target.is_file() or target.is_dir()):
+            raise ValueError("Unsupported protected path type: " + relative)
+        targets.append((target, relative))
+
+    if missing:
+        raise FileNotFoundError("Cannot complete this task; required paths are missing: " + ", ".join(missing))
+
+    snapshot_id = uuid.uuid4().hex[:12]
+    safe_task_id = "".join(ch if ch.isalnum() else "_" for ch in str(task.get("id", "task")))
+    snapshot_rel = f"{STATE_DIR}/protected/{safe_task_id}/{snapshot_id}"
+    snapshot_root = project / snapshot_rel
+    data_root = snapshot_root / "files"
+    entries: dict[str, dict[str, str]] = {}
+
+    for target, relative in targets:
+        candidates = [(target, "directory" if target.is_dir() else "file")]
+        if target.is_dir():
+            candidates.extend(_walk_directory(target, project))
+        for source, kind in candidates:
+            rel = source.relative_to(project).as_posix()
+            entry = {"path": rel, "kind": kind}
+            if kind == "file":
+                backup_rel = rel
+                destination = data_root / Path(backup_rel)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+                entry["sha256"] = _sha256(source)
+                entry["backup"] = (Path("files") / Path(backup_rel)).as_posix()
+            entries[rel] = entry
+
+    state = _load_state(project)
+    state["tasks"][str(task["id"])] = {
+        "title": str(task.get("title") or ""),
+        "snapshot": snapshot_rel,
+        "entries": [entries[key] for key in sorted(entries)],
+    }
+    _write_state(project, state)
+    return state["tasks"][str(task["id"])]
+
+
+def remove_task_protection(project: Path, task_id: str) -> None:
+    """Stop monitoring a task that was reopened; keep old snapshot files as history."""
+    state = _load_state(project)
+    state.get("tasks", {}).pop(str(task_id), None)
+    _write_state(project, state)
+
+
+def validate_protected_paths(project: Path, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report missing, modified, or newly added paths under completed task snapshots."""
+    project = project.resolve()
+    state = _load_state(project)
+    done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
+    issues: list[dict[str, Any]] = []
+
+    for task_id, record in state.get("tasks", {}).items():
+        if task_id not in done_ids:
+            continue
+        entries = record.get("entries", [])
+        missing_directories = set()
+        directory_roots = [entry["path"] for entry in entries if entry.get("kind") == "directory"]
+
+        for entry in entries:
+            relative = entry["path"]
+            target, _ = _inside_project(project, relative)
+            kind = entry.get("kind")
+            if kind == "directory":
+                if not target.is_dir():
+                    missing_directories.add(relative)
+                    issues.append({
+                        "level": "error", "code": "protected_folder_deleted",
+                        "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
+                        "restore_available": True, "kind": "directory",
+                    })
+                continue
+
+            if any(relative.startswith(folder.rstrip("/") + "/") for folder in missing_directories):
+                continue
+            if not target.is_file():
+                issues.append({
+                    "level": "error", "code": "protected_file_deleted",
+                    "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
+                    "restore_available": True, "kind": "file",
+                })
+            elif _sha256(target) != entry.get("sha256"):
+                issues.append({
+                    "level": "warning", "code": "protected_file_modified",
+                    "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
+                    "restore_available": True, "kind": "file",
+                })
+
+        expected_files = {
+            entry["path"] for entry in entries if entry.get("kind") == "file"
+        }
+        for folder in directory_roots:
+            folder_path = project / Path(folder)
+            if not folder_path.is_dir():
+                continue
+            for source, kind in _walk_directory(folder_path, project):
+                if kind != "file":
+                    continue
+                relative = source.relative_to(project).as_posix()
+                if relative not in expected_files:
+                    issues.append({
+                        "level": "warning", "code": "protected_file_added",
+                        "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
+                        "restore_available": False, "kind": "file",
+                    })
+
+    return issues
+
+
+def restore_protected_path(project: Path, task_id: str, relative_path: str) -> str:
+    """Restore one previously snapshotted file or folder without deleting other content."""
+    project = project.resolve()
+    state = _load_state(project)
+    record = state.get("tasks", {}).get(str(task_id))
+    if not record:
+        raise FileNotFoundError("No protection snapshot exists for task " + str(task_id))
+
+    target, relative = _inside_project(project, relative_path)
+    entry = next((item for item in record.get("entries", []) if item.get("path") == relative), None)
+    if not entry or not entry.get("backup") and entry.get("kind") != "directory":
+        raise FileNotFoundError("The requested path is not present in the saved snapshot: " + relative)
+
+    snapshot_root = project / Path(record["snapshot"])
+    if entry.get("kind") == "directory":
+        source = snapshot_root / "files" / Path(relative)
+        if not source.is_dir():
+            raise FileNotFoundError("The folder snapshot is missing: " + relative)
+        target.mkdir(parents=True, exist_ok=True)
+        for current, directories, filenames in os.walk(source):
+            relative_current = Path(current).relative_to(source)
+            destination_dir = target / relative_current
+            destination_dir.mkdir(parents=True, exist_ok=True)
+            for name in filenames:
+                file_source = Path(current) / name
+                if file_source.is_symlink():
+                    continue
+                shutil.copy2(file_source, destination_dir / name)
+    else:
+        source = snapshot_root / Path(entry["backup"])
+        if not source.is_file():
+            raise FileNotFoundError("The file snapshot is missing: " + relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+    return relative

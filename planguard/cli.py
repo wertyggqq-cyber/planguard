@@ -191,23 +191,26 @@ def get_local_entries(root: Path, plan_path: Path) -> List[dict]:
     """Return project files and directories for No-Git validation."""
     ignored_dirs = {
         ".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache",
-        ".mypy_cache", ".ruff_cache", ".tox", "node_modules", "dist", "build",
-        ".planguard",
+        ".mypy_cache", ".ruff_cache", ".tox", "node_modules", ".planguard",
     }
+    # Build/output folders are visible as paths but not recursively scanned.
+    # This still detects an unexpected folder without walking huge build trees.
+    pruned_dirs = {"dist", "build"}
     root = Path(root).resolve()
     plan_resolved = Path(plan_path).resolve()
     entries = []
 
     for current, directories, filenames in os.walk(root, followlinks=False):
         current_path = Path(current)
-        directories[:] = sorted(
+        visible_directories = sorted(
             name for name in directories
             if name not in ignored_dirs
             and not (current_path / name).is_symlink()
         )
-        for name in directories:
+        for name in visible_directories:
             path = current_path / name
             entries.append({"path": path.relative_to(root).as_posix(), "kind": "directory", "status": "present"})
+        directories[:] = [name for name in visible_directories if name not in pruned_dirs]
         for name in filenames:
             path = current_path / name
             if path.is_symlink() or path.resolve() == plan_resolved or path.suffix == ".pyc":
@@ -266,6 +269,13 @@ def get_git_change_entries(root: Path) -> List[dict]:
         else:
             status = "modified"
         entries[path] = {"path": path, "kind": "file", "status": status}
+
+    # .planguard is reserved for local recovery metadata and must never appear
+    # as a user change, even in repositories that do not ignore it.
+    entries = {
+        path: item for path, item in entries.items()
+        if path.split("/", 1)[0] != ".planguard"
+    }
 
     tracked_output = _git_output(["ls-files", "-z"], root)
     tracked_dirs = set()

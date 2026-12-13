@@ -53,7 +53,8 @@ def _protection_integrity_key(
     if not raw.is_absolute():
         raise ValueError("Protection integrity key path must be absolute.")
     parent = raw.parent
-    parent.mkdir(parents=True, exist_ok=True)
+    # Resolving a key path must be passive: the protection layer creates its
+    # parent only when an explicit authenticated write provisions a new key.
     if parent.is_symlink():
         raise ValueError("Protection integrity key directory cannot be a symbolic link.")
     resolved_parent = parent.resolve()

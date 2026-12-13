@@ -717,8 +717,6 @@ def ensure_task_snapshots(
     saved_tasks = state.get("tasks", {})
     done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
     stale_ids = [str(task_id) for task_id in saved_tasks if str(task_id) not in done_ids]
-    for task_id in stale_ids:
-        saved_tasks.pop(task_id, None)
     if stale_ids:
         if not state.get("_planguard_legacy_unsealed"):
             untrusted_before = _manifest_untrusted_tasks(state)
@@ -727,6 +725,8 @@ def ensure_task_snapshots(
             state["baseline_replaced_tasks"] = sorted(
                 baseline_replaced_before.difference(stale_ids)
             )
+        for task_id in stale_ids:
+            saved_tasks.pop(task_id, None)
         _write_state(project, state, storage_dir, integrity_key_file)
 
     untrusted_tasks = _manifest_untrusted_tasks(state)
@@ -810,7 +810,6 @@ def remove_task_protection(
     """Stop monitoring a task that was reopened; keep old snapshot files as history."""
     state = _load_state(project, storage_dir, integrity_key_file)
     task_key = str(task_id)
-    state.get("tasks", {}).pop(task_key, None)
     if not state.get("_planguard_legacy_unsealed"):
         untrusted_before = _manifest_untrusted_tasks(state)
         baseline_replaced_before = _manifest_baseline_replaced_tasks(state)
@@ -818,6 +817,7 @@ def remove_task_protection(
         state["baseline_replaced_tasks"] = sorted(
             baseline_replaced_before.difference({task_key})
         )
+    state.get("tasks", {}).pop(task_key, None)
     _write_state(project, state, storage_dir, integrity_key_file)
 
 

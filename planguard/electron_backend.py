@@ -56,7 +56,10 @@ def _protection_integrity_key(
     parent.mkdir(parents=True, exist_ok=True)
     if parent.is_symlink():
         raise ValueError("Protection integrity key directory cannot be a symbolic link.")
-    key_path = parent.resolve() / raw.name
+    resolved_parent = parent.resolve()
+    if os.path.normcase(str(Path(os.path.abspath(parent)))) != os.path.normcase(str(resolved_parent)):
+        raise ValueError("Protection integrity key path cannot traverse a symbolic-link directory.")
+    key_path = resolved_parent / raw.name
     if key_path.is_symlink():
         raise ValueError("Protection integrity key cannot be a symbolic link.")
     for forbidden, label in (

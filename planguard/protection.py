@@ -205,6 +205,35 @@ def _write_generation_checkpoint(
             os.unlink(temporary_name)
 
 
+def _recover_pending_manifest(
+    manifest_path: Path, checkpoint: dict[str, Any], key: bytes
+) -> dict[str, Any] | None:
+    pending_path = manifest_path.with_name(".protected.pending")
+    if pending_path.is_symlink():
+        raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
+    if not pending_path.is_file():
+        return None
+    try:
+        pending_bytes = pending_path.read_bytes()
+        if hashlib.sha256(pending_bytes).hexdigest() != checkpoint["manifest_sha256"]:
+            return None
+        pending_data = json.loads(pending_bytes.decode("utf-8"))
+        if (
+            not isinstance(pending_data, dict)
+            or type(pending_data.get("format_version", 1)) is not int
+            or pending_data.get("format_version", 1) not in {1, 2}
+            or pending_data.get("generation") != checkpoint["generation"]
+            or not isinstance(pending_data.get("tasks"), dict)
+        ):
+            return None
+        _verify_manifest_signature(pending_data, key)
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        return pending_data
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RuntimeError):
+        return None
+
+
 def _get_integrity_key(
     project: Path,
     storage_dir: Path | str | None,
@@ -368,21 +397,29 @@ def _load_state(
     if not path.is_file():
         if integrity_key_file is not None:
             checkpoint_path = _generation_checkpoint_path(integrity_key_file)
-            if checkpoint_path.exists() or checkpoint_path.is_symlink():
-                raise RuntimeError(
-                    "The authenticated protection manifest is missing while its generation checkpoint still exists."
-                )
-            try:
-                _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
-            except RuntimeError as exc:
-                if "integrity key is missing" in str(exc):
-                    return {"tasks": {}}
-                raise
-            # A key without either a manifest or a generation checkpoint is an
-            # interrupted first write. No authenticated snapshot was committed.
-            Path(integrity_key_file).unlink(missing_ok=True)
+            if checkpoint_path.is_symlink():
+                raise RuntimeError("The protection generation checkpoint cannot be a symbolic link.")
+            if checkpoint_path.exists():
+                key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+                checkpoint = _read_generation_checkpoint(integrity_key_file, key)
+                recovered = _recover_pending_manifest(path, checkpoint, key) if checkpoint else None
+                if recovered is None:
+                    raise RuntimeError(
+                        "The authenticated protection manifest is missing while its generation checkpoint still exists."
+                    )
+            else:
+                try:
+                    _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+                except RuntimeError as exc:
+                    if "integrity key is missing" in str(exc):
+                        return {"tasks": {}}
+                    raise
+                # A key without either a manifest or a generation checkpoint is an
+                # interrupted first write. No authenticated snapshot was committed.
+                Path(integrity_key_file).unlink(missing_ok=True)
+                return {"tasks": {}}
+        else:
             return {"tasks": {}}
-        return {"tasks": {}}
     try:
         manifest_bytes = path.read_bytes()
         data = json.loads(manifest_bytes.decode("utf-8"))
@@ -433,39 +470,21 @@ def _load_state(
         )
 
     pending_path = path.with_name(".protected.pending")
-    if pending_path.is_symlink():
-        raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
     current_digest = hashlib.sha256(manifest_bytes).hexdigest()
     if current_digest != checkpoint["manifest_sha256"]:
-        recovered = False
-        if pending_path.is_file():
-            try:
-                pending_bytes = pending_path.read_bytes()
-                pending_data = json.loads(pending_bytes.decode("utf-8"))
-                pending_version = pending_data.get("format_version", 1) if isinstance(pending_data, dict) else None
-                pending_generation = pending_data.get("generation") if isinstance(pending_data, dict) else None
-                if (
-                    hashlib.sha256(pending_bytes).hexdigest() == checkpoint["manifest_sha256"]
-                    and type(pending_version) is int and pending_version in {1, 2}
-                    and pending_generation == checkpoint["generation"]
-                ):
-                    _verify_manifest_signature(pending_data, key)
-                    os.replace(pending_path, path)
-                    _fsync_directory(path.parent)
-                    manifest_bytes = pending_bytes
-                    data = pending_data
-                    recovered = True
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError, RuntimeError, AttributeError):
-                recovered = False
-        if not recovered:
+        recovered = _recover_pending_manifest(path, checkpoint, key)
+        if recovered is None:
             raise RuntimeError(
                 "The authenticated protection manifest does not match its generation checkpoint. A rollback or snapshot-store modification was detected."
             )
+        data = recovered
     else:
         if data.get("generation") != checkpoint["generation"]:
             raise RuntimeError(
                 "The authenticated protection manifest generation does not match its checkpoint."
             )
+        if pending_path.is_symlink():
+            raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
         if pending_path.exists():
             pending_path.unlink()
 

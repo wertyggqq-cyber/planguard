@@ -333,7 +333,7 @@ function renderValidation(issues, changedFiles, counts) {
   const indicator = $("#result-indicator");
   indicator.className = "result-indicator";
 
-  if (!changedFiles.length) {
+  if (!changedFiles.length && !issues.length) {
     const empty = document.createElement("div");
     empty.className = "result-item ok";
     empty.textContent = t("no_changes_found");

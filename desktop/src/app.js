@@ -44,6 +44,7 @@ const TEXT = {
     issue_protected_file_deleted: "Защищённый файл удалён: '{file}' (задача #{task_id})",
     issue_protected_file_modified: "Защищённый файл изменён: '{file}' (задача #{task_id})",
     issue_protected_file_added: "В защищённой папке появился новый файл: '{file}' (задача #{task_id})",
+    issue_protected_folder_added: "В защищённой папке создана новая папка: '{file}' (задача #{task_id})",
     restore_snapshot: "Восстановить снимок",
     folder: "Папка", file: "Файл", added: "Добавлен", modified: "Изменён", deleted: "Удалён",
     present: "В проекте",
@@ -101,6 +102,7 @@ const TEXT = {
     issue_protected_file_deleted: "A protected file was deleted: '{file}' (task #{task_id})",
     issue_protected_file_modified: "A protected file was modified: '{file}' (task #{task_id})",
     issue_protected_file_added: "A new file appeared inside a protected folder: '{file}' (task #{task_id})",
+    issue_protected_folder_added: "A new folder appeared inside a protected folder: '{file}' (task #{task_id})",
     restore_snapshot: "Restore snapshot",
     folder: "Folder", file: "File", added: "Added", modified: "Modified", deleted: "Deleted",
     present: "Present",
@@ -317,6 +319,7 @@ function formatValidationIssue(issue) {
     protected_file_deleted: "issue_protected_file_deleted",
     protected_file_modified: "issue_protected_file_modified",
     protected_file_added: "issue_protected_file_added",
+    protected_folder_added: "issue_protected_folder_added",
     completed_task_regression: "issue_completed_task_regression"
   };
   const key = templates[issue.code];

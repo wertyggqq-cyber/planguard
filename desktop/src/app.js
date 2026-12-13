@@ -357,7 +357,7 @@ function formatValidationIssue(issue) {
   };
   const key = templates[issue.code];
   if (key) {
-    return t(key).replace(/\{(file|task_id|task_title)\}/g, (_match, name) => values[name]);
+    return t(key).replace(/\{(file|task_id|task_title|missing_paths)\}/g, (_match, name) => values[name]);
   }
   return issue.message || t("unknown_validation_issue");
 }

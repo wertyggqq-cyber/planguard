@@ -303,4 +303,3 @@ jobs:
             dist/release/macos/arm64/*
             dist/release/SHA256SUMS.txt
             dist/planguard-package.zip
-

@@ -232,7 +232,7 @@ def get_git_change_entries(root: Path) -> List[dict]:
         ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         root,
     )
-    tokens = output.split("\\0")
+    tokens = output.split("\0")
     entries = {}
     index = 0
 
@@ -269,7 +269,7 @@ def get_git_change_entries(root: Path) -> List[dict]:
 
     tracked_output = _git_output(["ls-files", "-z"], root)
     tracked_dirs = set()
-    for tracked in (item for item in tracked_output.split("\\0") if item):
+    for tracked in (item for item in tracked_output.split("\0") if item):
         parent = Path(tracked.replace("\\", "/")).parent
         while str(parent) not in {".", ""}:
             tracked_dirs.add(parent.as_posix())

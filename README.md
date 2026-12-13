@@ -61,7 +61,7 @@ This improves detection of manifest edits, rollback, and snapshot-store corrupti
 A checkpoint/manifest mismatch is treated as possible tampering. PlanGuard deliberately does not roll back the checkpoint or silently accept the older manifest. If the valid pending file is unavailable, recovery requires an explicit reset and new baselines. Do not reset the store when you suspect an attacker changed the project; first preserve the evidence and recover from a known-good backup.
 
 1. Close PlanGuard and back up both the project's snapshot directory and its matching key/checkpoint files. Do not delete only one of these files.
-2. Locate Electron's current-user `userData` directory (the value returned by `app.getPath("userData")`). The per-project directory name is the SHA-256 of the canonical project path; Windows paths are lower-cased before hashing. This script prints the matching locations:
+2. Locate Electron's current-user `userData` directory (the value returned by `app.getPath("userData")`). The per-project directory name is the SHA-256 of the canonical project path; Windows paths are lower-cased before hashing. Replace both example absolute paths in this script with the actual project and `userData` paths. The script prints the matching locations:
 
    ```python
    import hashlib
@@ -69,11 +69,12 @@ A checkpoint/manifest mismatch is treated as possible tampering. PlanGuard delib
    from pathlib import Path
 
    project = Path(r"/absolute/path/to/project").expanduser().resolve()
+   user_data = Path(r"/absolute/path/to/userData").expanduser()
    normalized = str(project).lower() if os.name == "nt" else str(project)
    project_key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-   print("snapshot directory:", Path("<userData>") / "protection" / project_key)
-   print("integrity key:", Path("<userData>") / "protection-keys" / (project_key + ".key"))
-   print("generation checkpoint:", Path("<userData>") / "protection-keys" / (project_key + ".key.state"))
+   print("snapshot directory:", user_data / "protection" / project_key)
+   print("integrity key:", user_data / "protection-keys" / (project_key + ".key"))
+   print("generation checkpoint:", user_data / "protection-keys" / (project_key + ".key.state"))
    ```
 
 3. Only after backing up the old data and reviewing the current workspace, remove the matching snapshot directory, key file, and `.key.state` checkpoint together. This discards all previous protection history for that project.

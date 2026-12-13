@@ -93,7 +93,6 @@ function setStatus(message, kind = "normal") {
   $("#status-message").textContent = message;
   const light = $("#status-light");
   light.className = "status-light" + (kind === "error" ? " status-error" : kind === "success" ? " status-success" : "");
-  light.style.background = kind === "error" ? "var(--red)" : kind === "success" ? "var(--green)" : "var(--accent)";
 }
 
 function setBusy(isBusy, message) {
@@ -344,7 +343,9 @@ async function chooseProject() {
     const selected = await window.planGuard.selectProject(state.projectDir);
     if (!selected) return;
     state.projectDir = selected;
+    state.planFile = "PLAN.txt";
     $("#project-path").value = selected;
+    $("#plan-path").value = state.planFile;
     applyLanguage();
     await persistSettings();
     await refreshProject();

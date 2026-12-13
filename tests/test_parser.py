@@ -110,3 +110,19 @@ def test_quoted_multiple_files_tag():
 """
     tasks = PlanParser().parse(text)
     assert tasks[0]["files"] == ["src/api.py", "tests/test_api.py"]
+
+
+
+def test_parser_returns_original_plan_line_numbers():
+    text = """# Plan
+
+\x60\x60\x60markdown
+- [ ] Fake task
+\x60\x60\x60
+
+## Stage
+- [ ] Real task [files: app.py]
+"""
+    tasks = PlanParser().parse(text)
+    assert len(tasks) == 1
+    assert tasks[0]["line"] == 8

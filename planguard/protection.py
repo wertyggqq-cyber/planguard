@@ -331,6 +331,16 @@ def _manifest_untrusted_tasks(state: dict[str, Any]) -> set[str]:
     return untrusted
 
 
+def _manifest_baseline_replaced_tasks(state: dict[str, Any]) -> set[str]:
+    value = state.get("baseline_replaced_tasks", [])
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise RuntimeError("The PlanGuard protection manifest has an invalid baseline-replaced task list.")
+    replaced = set(value)
+    if not replaced.issubset(_manifest_untrusted_tasks(state)):
+        raise RuntimeError("The PlanGuard protection manifest marks a trusted task as baseline-replaced.")
+    return replaced
+
+
 def _safe_snapshot_root(storage_root: Path, snapshot_value: Any) -> Path:
     if (
         not isinstance(snapshot_value, str)
@@ -532,10 +542,15 @@ def _write_state(
             untrusted = set(task_ids)
         else:
             untrusted = _manifest_untrusted_tasks(state)
+        baseline_replaced = _manifest_baseline_replaced_tasks(state)
         untrusted.difference_update(requested_seals)
+        baseline_replaced.difference_update(requested_seals)
         state_to_write["format_version"] = 2
         state_to_write["generation"] = generation
         state_to_write["untrusted_tasks"] = sorted(untrusted.intersection(task_ids))
+        state_to_write["baseline_replaced_tasks"] = sorted(
+            baseline_replaced.intersection(untrusted).intersection(task_ids)
+        )
         state_to_write.pop("integrity", None)
         signature = hmac.new(
             key, _canonical_state_bytes(state_to_write), hashlib.sha256
@@ -697,70 +712,93 @@ def ensure_task_snapshots(
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Create or refresh missing snapshots for tasks already marked complete in PLAN.txt."""
+    """Check completed tasks for a trusted baseline without silently creating one."""
     state = _load_state(project, storage_dir, integrity_key_file)
     saved_tasks = state.get("tasks", {})
     done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
-    stale_ids = [task_id for task_id in saved_tasks if task_id not in done_ids]
+    stale_ids = [str(task_id) for task_id in saved_tasks if str(task_id) not in done_ids]
     for task_id in stale_ids:
         saved_tasks.pop(task_id, None)
     if stale_ids:
+        if not state.get("_planguard_legacy_unsealed"):
+            state["untrusted_tasks"] = sorted(
+                _manifest_untrusted_tasks(state).difference(stale_ids)
+            )
+            state["baseline_replaced_tasks"] = sorted(
+                _manifest_baseline_replaced_tasks(state).difference(stale_ids)
+            )
         _write_state(project, state, storage_dir, integrity_key_file)
 
+    untrusted_tasks = _manifest_untrusted_tasks(state)
+    baseline_replaced_tasks = _manifest_baseline_replaced_tasks(state)
     issues: list[dict[str, Any]] = []
+    state_changed = False
 
     for task in tasks:
         if not task.get("done"):
             continue
         task_id = str(task.get("id", ""))
         declared = list(dict.fromkeys(task.get("files") or []))
-        if not declared:
+        if not declared or task_id in untrusted_tasks:
             continue
 
         current = saved_tasks.get(task_id)
         title = str(task.get("title") or "")
-        if current and current.get("title") == title and current.get("paths") == declared:
+        if current is None:
+            missing = []
+            for value in declared:
+                try:
+                    target, relative = _inside_project(project.resolve(), value)
+                except ValueError:
+                    missing.append(str(value))
+                    continue
+                if not target.exists() or target.is_symlink():
+                    missing.append(relative)
+            if missing:
+                issues.append({
+                    "level": "warning",
+                    "code": "completed_task_snapshot_missing",
+                    "message": "",
+                    "file": missing[0],
+                    "missing_paths": missing,
+                    "task_id": task_id,
+                    "task_title": title,
+                    "restore_available": False,
+                    "kind": "file",
+                })
+            else:
+                issues.append({
+                    "level": "warning",
+                    "code": "protection_baseline_missing",
+                    "message": "",
+                    "file": declared[0],
+                    "missing_paths": [],
+                    "task_id": task_id,
+                    "task_title": title,
+                    "restore_available": False,
+                    "kind": "manifest",
+                })
             continue
 
-        missing = []
-        for value in declared:
-            try:
-                target, relative = _inside_project(project.resolve(), value)
-            except ValueError:
-                missing.append(str(value))
-                continue
-            if not target.exists() or target.is_symlink():
-                missing.append(relative)
-
-        if missing:
-            issues.append({
-                "level": "warning",
-                "code": "completed_task_snapshot_missing",
-                "message": "",
-                "file": missing[0],
-                "missing_paths": missing,
-                "task_id": task_id,
-                "task_title": title,
-                "restore_available": False,
-                "kind": "file",
-            })
+        if (
+            isinstance(current, dict)
+            and current.get("title") == title
+            and current.get("paths") == declared
+        ):
             continue
 
-        try:
-            create_task_snapshot(project, task, storage_dir=storage_dir, integrity_key_file=integrity_key_file)
-            saved_tasks = _load_state(project, storage_dir, integrity_key_file).get("tasks", {})
-        except (OSError, ValueError) as exc:
-            issues.append({
-                "level": "warning",
-                "code": "completed_task_snapshot_missing",
-                "message": str(exc),
-                "file": "",
-                "missing_paths": [],
-                "task_id": task_id,
-                "task_title": title,
-                "restore_available": False,
-                "kind": "file",
-            })
+        # A changed completed-task definition must never silently turn the
+        # current workspace into a newly trusted baseline. Keep the old
+        # snapshot for forensics, mark this task untrusted, and require an
+        # explicit reopen -> complete action to establish a new baseline.
+        untrusted_tasks.add(task_id)
+        baseline_replaced_tasks.add(task_id)
+        state_changed = True
+
+    if state_changed:
+        state["untrusted_tasks"] = sorted(untrusted_tasks)
+        state["baseline_replaced_tasks"] = sorted(baseline_replaced_tasks)
+        _write_state(project, state, storage_dir, integrity_key_file)
 
     return issues
 
@@ -771,7 +809,15 @@ def remove_task_protection(
 ) -> None:
     """Stop monitoring a task that was reopened; keep old snapshot files as history."""
     state = _load_state(project, storage_dir, integrity_key_file)
-    state.get("tasks", {}).pop(str(task_id), None)
+    task_key = str(task_id)
+    state.get("tasks", {}).pop(task_key, None)
+    if not state.get("_planguard_legacy_unsealed"):
+        state["untrusted_tasks"] = sorted(
+            _manifest_untrusted_tasks(state).difference({task_key})
+        )
+        state["baseline_replaced_tasks"] = sorted(
+            _manifest_baseline_replaced_tasks(state).difference({task_key})
+        )
     _write_state(project, state, storage_dir, integrity_key_file)
 
 
@@ -785,15 +831,17 @@ def validate_protected_paths(
     done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
     issues: list[dict[str, Any]] = []
     untrusted_tasks = _manifest_untrusted_tasks(state)
+    baseline_replaced_tasks = _manifest_baseline_replaced_tasks(state)
     for untrusted_task_id in sorted(untrusted_tasks):
         record = state.get("tasks", {}).get(untrusted_task_id, {})
         issues.append({
             "level": "warning",
-            "code": "protection_manifest_untrusted",
-            "message": (
-                "This snapshot predates manifest authentication. Re-complete the task "
-                "to create a trusted snapshot before relying on restore."
+            "code": (
+                "protection_baseline_replaced"
+                if untrusted_task_id in baseline_replaced_tasks
+                else "protection_manifest_untrusted"
             ),
+            "message": "",
             "file": "",
             "task_id": untrusted_task_id,
             "task_title": record.get("title", "") if isinstance(record, dict) else "",

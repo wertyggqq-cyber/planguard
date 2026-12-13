@@ -548,3 +548,76 @@ def test_interrupted_first_authenticated_manifest_commit_recovers_from_pending(t
     )
     assert (storage / "protected.json").read_bytes() == committed_manifest
     assert not (storage / ".protected.pending").exists()
+
+
+def test_changed_completed_task_definition_marks_baseline_untrusted(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("baseline", encoding="utf-8")
+    (project / "new.py").write_text("new path", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    original = {"id": "1.1", "title": "Original task", "done": True, "files": ["app.py"]}
+
+    snapshot = create_task_snapshot(
+        project, original, storage_dir=storage, integrity_key_file=key_file
+    )
+    original_snapshot = snapshot["snapshot"]
+    changed = {"id": "1.1", "title": "Renamed task", "done": True, "files": ["new.py"]}
+
+    issues = ensure_task_snapshots(
+        project, [changed], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert issues == []
+    state = json.loads((storage / "protected.json").read_text(encoding="utf-8"))
+    assert state["tasks"]["1.1"]["snapshot"] == original_snapshot
+    assert state["untrusted_tasks"] == ["1.1"]
+    assert state["baseline_replaced_tasks"] == ["1.1"]
+
+    validation = validate_protected_paths(
+        project, [changed], storage_dir=storage, integrity_key_file=key_file
+    )
+    replaced = next(issue for issue in validation if issue["code"] == "protection_baseline_replaced")
+    assert replaced["restore_available"] is False
+
+
+def test_done_task_without_snapshot_is_not_silently_baselined(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("workspace content", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Imported completed task", "done": True, "files": ["app.py"]}
+
+    issues = ensure_task_snapshots(
+        project, [task], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert len(issues) == 1
+    assert issues[0]["code"] == "protection_baseline_missing"
+    assert issues[0]["restore_available"] is False
+    assert not (storage / "protected.json").exists()
+    assert not (storage / "snapshots").exists()
+
+
+def test_explicit_recompletion_reseals_a_baseline_replaced_task(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("old baseline", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    old_task = {"id": "1.1", "title": "Original", "done": True, "files": ["app.py"]}
+    create_task_snapshot(project, old_task, storage_dir=storage, integrity_key_file=key_file)
+
+    changed = {"id": "1.1", "title": "Updated", "done": True, "files": ["app.py"]}
+    ensure_task_snapshots(project, [changed], storage_dir=storage, integrity_key_file=key_file)
+    untrusted = validate_protected_paths(
+        project, [changed], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert any(issue["code"] == "protection_baseline_replaced" for issue in untrusted)
+
+    remove_task_protection(project, "1.1", storage_dir=storage, integrity_key_file=key_file)
+    create_task_snapshot(project, changed, storage_dir=storage, integrity_key_file=key_file)
+    trusted = validate_protected_paths(
+        project, [changed], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert not any(issue["code"] in {"protection_baseline_replaced", "protection_manifest_untrusted"} for issue in trusted)

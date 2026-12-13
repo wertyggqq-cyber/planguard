@@ -382,7 +382,7 @@ def test_no_git_scan_reports_build_and_dist_directories(tmp_path):
 
 
 
-def test_validate_bootstraps_snapshot_for_task_marked_done_in_plan(tmp_path):
+def test_validate_requires_explicit_completion_before_creating_snapshot(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     plan = project / "PLAN.txt"
@@ -390,29 +390,30 @@ def test_validate_bootstraps_snapshot_for_task_marked_done_in_plan(tmp_path):
     source = project / "app.py"
     source.write_text("original", encoding="utf-8")
     protection_dir = tmp_path / "user-data" / "protection" / "project-key"
+    payload = {
+        "project_dir": str(project),
+        "plan_file": str(plan),
+        "mode": "nogit",
+        "protection_dir": str(protection_dir),
+    }
 
-    first = electron_backend.dispatch(
-        "validate_project",
-        {
-            "project_dir": str(project),
-            "plan_file": str(plan),
-            "mode": "nogit",
-            "protection_dir": str(protection_dir),
-        },
+    first = electron_backend.dispatch("validate_project", payload)
+    assert any(item["code"] == "protection_baseline_missing" for item in first["issues"])
+    assert not (protection_dir / "protected.json").exists()
+
+    # Only the explicit task-status transition is allowed to establish a baseline.
+    electron_backend.dispatch(
+        "set_task_status",
+        {**payload, "task_id": "1.1", "done": False},
     )
-    assert not any(item["code"] == "completed_task_snapshot_missing" for item in first["issues"])
+    electron_backend.dispatch(
+        "set_task_status",
+        {**payload, "task_id": "1.1", "done": True},
+    )
     assert (protection_dir / "protected.json").is_file()
 
     source.write_text("changed", encoding="utf-8")
-    second = electron_backend.dispatch(
-        "validate_project",
-        {
-            "project_dir": str(project),
-            "plan_file": str(plan),
-            "mode": "nogit",
-            "protection_dir": str(protection_dir),
-        },
-    )
+    second = electron_backend.dispatch("validate_project", payload)
     assert any(item["code"] == "protected_file_modified" for item in second["issues"])
 
 

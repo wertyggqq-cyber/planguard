@@ -214,7 +214,9 @@ def _write_plan(plan: Path, content: str) -> None:
     os.replace(temporary, plan)
 
 
-def _save_plan(payload: dict[str, Any]) -> dict[str, Any]:
+def _save_plan(
+    payload: dict[str, Any], *, baseline_task_ids: set[str] | None = None
+) -> dict[str, Any]:
     project, plan = _paths(payload)
     content = payload.get("text")
     if not isinstance(content, str):
@@ -227,12 +229,13 @@ def _save_plan(payload: dict[str, Any]) -> dict[str, Any]:
 
     old_tasks = PlanParser().parse_file(plan) if plan.is_file() else []
     old_by_id = {task["id"]: task for task in old_tasks}
+    authorized_baselines = {str(task_id) for task_id in (baseline_task_ids or set())}
     newly_completed = [
         task for task in new_tasks
-        if task["done"] and (
-            not old_by_id.get(task["id"], {}).get("done", False)
-            or old_by_id.get(task["id"], {}).get("title") != task.get("title")
-            or old_by_id.get(task["id"], {}).get("files") != task.get("files")
+        if (
+            task["done"]
+            and str(task["id"]) in authorized_baselines
+            and not old_by_id.get(task["id"], {}).get("done", False)
         )
     ]
     reopened = [
@@ -299,13 +302,16 @@ def _set_task_status(payload: dict[str, Any]) -> dict[str, Any]:
     if count != 1:
         raise RuntimeError("Could not update the task checkbox in PLAN.txt.")
     lines[line_index] = updated
-    return _save_plan({
-        "project_dir": str(project),
-        "plan_file": str(plan),
-        "text": "".join(lines),
-        "protection_dir": payload.get("protection_dir"),
-        "protection_key_file": payload.get("protection_key_file"),
-    })
+    return _save_plan(
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "text": "".join(lines),
+            "protection_dir": payload.get("protection_dir"),
+            "protection_key_file": payload.get("protection_key_file"),
+        },
+        baseline_task_ids={task_id} if done else set(),
+    )
 
 
 def _restore_path(payload: dict[str, Any]) -> dict[str, str]:

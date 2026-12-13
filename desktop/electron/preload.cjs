@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld("planGuard", Object.freeze({
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
   selectProject: (currentPath) => ipcRenderer.invoke("dialog:select-project", currentPath),
   selectPlan: (currentPath) => ipcRenderer.invoke("dialog:select-plan", currentPath),
-  openPlan: (planFile) => ipcRenderer.invoke("plan:open", planFile),
+  openPlan: (payload) => ipcRenderer.invoke("plan:open", payload),
   loadProject: (payload) => ipcRenderer.invoke("plan:load", payload),
   validateProject: (payload) => ipcRenderer.invoke("plan:validate", payload),
   createPlan: (payload) => ipcRenderer.invoke("plan:create", payload)

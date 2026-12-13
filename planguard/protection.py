@@ -192,6 +192,13 @@ def ensure_task_snapshots(
     """Create or refresh missing snapshots for tasks already marked complete in PLAN.txt."""
     state = _load_state(project, storage_dir)
     saved_tasks = state.get("tasks", {})
+    done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
+    stale_ids = [task_id for task_id in saved_tasks if task_id not in done_ids]
+    for task_id in stale_ids:
+        saved_tasks.pop(task_id, None)
+    if stale_ids:
+        _write_state(project, state, storage_dir)
+
     issues: list[dict[str, Any]] = []
 
     for task in tasks:

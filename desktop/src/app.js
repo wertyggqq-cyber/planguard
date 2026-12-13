@@ -36,6 +36,9 @@ const TEXT = {
     errors: "ошибок", warnings: "предупреждений", changed: "изменений",
     issue_unplanned_file: "Файл '{file}' не указан ни в одной задаче плана",
     issue_completed_task_regression: "Файл '{file}' относится к выполненной задаче #{task_id} '{task_title}'. Возможна регрессия!",
+    issue_completed_task_snapshot_missing: "Задача #{task_id} '{task_title}' отмечена выполненной, но обязательные пути отсутствуют: {missing_paths}. Снимок защиты не создан.",
+    tasks_ready_to_mark: "{count} открытых задач имеют все обязательные пути. Отметьте их выполненными, чтобы обновить прогресс.",
+    no_tasks_ready: "Пока нет открытых задач со всеми найденными обязательными путями.",
     unknown_validation_issue: "Не удалось отобразить сообщение проверки",
     issue_unplanned_directory: "Папка '{file}' не указана ни в одной задаче плана",
     issue_planned_path_deleted: "Удалён путь из плана: '{file}'. Задача: #{task_id} '{task_title}'",
@@ -95,6 +98,9 @@ const TEXT = {
     errors: "errors", warnings: "warnings", changed: "changes",
     issue_unplanned_file: "File '{file}' is not listed in any plan task",
     issue_completed_task_regression: "File '{file}' is linked to completed task #{task_id} '{task_title}'. Possible regression!",
+    issue_completed_task_snapshot_missing: "Task #{task_id} '{task_title}' is marked complete, but required paths are missing: {missing_paths}. No protection snapshot was created.",
+    tasks_ready_to_mark: "{count} open tasks have all required paths. Mark them complete to update project progress.",
+    no_tasks_ready: "No open tasks have all required paths yet.",
     unknown_validation_issue: "Could not display this validation issue",
     issue_unplanned_directory: "Folder '{file}' is not listed in any plan task",
     issue_planned_path_deleted: "A planned path was deleted: '{file}'. Task: #{task_id} '{task_title}'",
@@ -200,6 +206,7 @@ function clearProjectView() {
   $("#progress-fill").style.width = "0%";
   $("#progress-caption").textContent = t("no_tasks_yet");
   $("#progress-ratio").textContent = "0 / 0";
+  $("#progress-readiness").textContent = t("no_tasks_ready");
   $("#task-count").textContent = "0";
   $("#tasks-body").innerHTML = "";
   const row = document.createElement("tr");
@@ -234,6 +241,12 @@ function renderTasks(tasks, summary) {
     ? done + " из " + total + " задач выполнено"
     : done + " of " + total + " tasks completed";
   $("#progress-ratio").textContent = done + " / " + total;
+  const readyCount = tasks.filter(task =>
+    !task.done && Number(task.paths_required || 0) > 0 && task.paths_present
+  ).length;
+  $("#progress-readiness").textContent = readyCount
+    ? t("tasks_ready_to_mark").replace("{count}", String(readyCount))
+    : t("no_tasks_ready");
 
   const body = $("#tasks-body");
   body.replaceChildren();
@@ -326,7 +339,8 @@ function formatValidationIssue(issue) {
   const values = {
     file: String(issue.file || ""),
     task_id: String(issue.task_id || "?"),
-    task_title: String(issue.task_title || "")
+    task_title: String(issue.task_title || ""),
+    missing_paths: Array.isArray(issue.missing_paths) ? issue.missing_paths.join(", ") : ""
   };
   const templates = {
     unplanned_file: "issue_unplanned_file",
@@ -338,7 +352,8 @@ function formatValidationIssue(issue) {
     protected_file_modified: "issue_protected_file_modified",
     protected_file_added: "issue_protected_file_added",
     protected_folder_added: "issue_protected_folder_added",
-    completed_task_regression: "issue_completed_task_regression"
+    completed_task_regression: "issue_completed_task_regression",
+    completed_task_snapshot_missing: "issue_completed_task_snapshot_missing"
   };
   const key = templates[issue.code];
   if (key) {

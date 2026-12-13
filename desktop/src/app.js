@@ -81,7 +81,7 @@ const state = {
   projectDir: "",
   planFile: "PLAN.txt",
   mode: "git",
-  version: "0.5.0",
+  version: "0.5.1",
   busy: false
 };
 
@@ -428,7 +428,7 @@ async function initialize() {
     state.projectDir = settings.projectDir || "";
     state.planFile = settings.planFile || "PLAN.txt";
     state.mode = settings.mode || "git";
-    state.version = info.version || "0.5.0";
+    state.version = info.version || "0.5.1";
 
     $("#sidebar-version").textContent = state.version;
     $("#top-version").textContent = "v" + state.version;

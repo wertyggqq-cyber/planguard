@@ -201,17 +201,36 @@ def validate_protected_paths(project: Path, tasks: list[dict[str, Any]]) -> list
         expected_files = {
             entry["path"] for entry in entries if entry.get("kind") == "file"
         }
-        seen_added = set()
+        expected_directories = {
+            entry["path"] for entry in entries if entry.get("kind") == "directory"
+        }
+        seen_added_files = set()
+        seen_added_directories = set()
         for folder in directory_roots:
             folder_path = project / Path(folder)
             if not folder_path.is_dir():
                 continue
             for source, kind in _walk_directory(folder_path, project):
-                if kind != "file":
-                    continue
                 relative = source.relative_to(project).as_posix()
-                if relative not in expected_files and relative not in seen_added:
-                    seen_added.add(relative)
+                if kind == "directory":
+                    if (
+                        relative not in expected_directories
+                        and relative not in seen_added_directories
+                        and not any(relative.startswith(parent + "/") for parent in seen_added_directories)
+                    ):
+                        seen_added_directories.add(relative)
+                        issues.append({
+                            "level": "warning", "code": "protected_folder_added",
+                            "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
+                            "restore_available": False, "kind": "directory",
+                        })
+                    continue
+                if (
+                    relative not in expected_files
+                    and relative not in seen_added_files
+                    and not any(relative.startswith(folder + "/") for folder in seen_added_directories)
+                ):
+                    seen_added_files.add(relative)
                     issues.append({
                         "level": "warning", "code": "protected_file_added",
                         "file": relative, "task_id": task_id, "task_title": record.get("title", ""),

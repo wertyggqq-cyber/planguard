@@ -203,6 +203,9 @@ function registerIpcHandlers() {
   ipcMain.handle("plan:load", (_event, payload) => requestBackend("load_project", payload));
   ipcMain.handle("plan:validate", (_event, payload) => requestBackend("validate_project", payload));
   ipcMain.handle("plan:create", (_event, payload) => requestBackend("create_plan", payload));
+  ipcMain.handle("plan:save", (_event, payload) => requestBackend("save_plan", payload));
+  ipcMain.handle("plan:task-status", (_event, payload) => requestBackend("set_task_status", payload));
+  ipcMain.handle("protection:restore", (_event, payload) => requestBackend("restore_protected_path", payload));
 
   ipcMain.handle("plan:open", async (_event, input) => {
     if (!input || typeof input !== "object" || typeof input.planFile !== "string") {

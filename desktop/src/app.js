@@ -127,6 +127,7 @@ const state = {
   mode: "git",
   version: "0.6.0",
   busy: false,
+  validationInFlight: false,
   lastValidation: null,
   planText: "",
   planEditorDirty: false
@@ -443,8 +444,9 @@ async function refreshProject(options = {}) {
 
 async function validateProject(options = {}) {
   const silent = Boolean(options.silent);
-  if (!state.projectDir || state.busy || state.planEditorDirty) return;
-  if (!silent) setBusy(true, t("checking"));
+  if (!state.projectDir || state.busy || state.validationInFlight || state.planEditorDirty) return;
+  state.validationInFlight = true;
+  setBusy(true, silent ? undefined : t("checking"));
   try {
     const result = await window.planGuard.validateProject(payload());
     state.planText = result.plan_text || state.planText;
@@ -463,7 +465,8 @@ async function validateProject(options = {}) {
       setStatus(error.message || t("failed"), "error");
     }
   } finally {
-    if (!silent) setBusy(false);
+    state.validationInFlight = false;
+    setBusy(false);
   }
 }
 

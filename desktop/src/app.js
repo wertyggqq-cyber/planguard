@@ -34,6 +34,9 @@ const TEXT = {
     choose_project_title: "Сначала выберите проект", language_saved: "Язык сохранён",
     theme_saved: "Тема сохранена", validation_mode_saved: "Режим проверки сохранён",
     errors: "ошибок", warnings: "предупреждений", changed: "изменений",
+    issue_unplanned_file: "Файл '{file}' не указан ни в одной задаче плана",
+    issue_completed_task_regression: "Файл '{file}' относится к выполненной задаче #{task_id} '{task_title}'. Возможна регрессия!",
+    unknown_validation_issue: "Не удалось отобразить сообщение проверки",
     empty_plan_title: "Нет задач для отображения", empty_files_title: "Изменённых файлов пока нет"
   },
   en: {
@@ -71,23 +74,27 @@ const TEXT = {
     choose_project_title: "Choose a project first", language_saved: "Language saved",
     theme_saved: "Theme saved", validation_mode_saved: "Validation mode saved",
     errors: "errors", warnings: "warnings", changed: "changes",
+    issue_unplanned_file: "File '{file}' is not listed in any plan task",
+    issue_completed_task_regression: "File '{file}' is linked to completed task #{task_id} '{task_title}'. Possible regression!",
+    unknown_validation_issue: "Could not display this validation issue",
     empty_plan_title: "No tasks to display", empty_files_title: "No changed files yet"
   }
 };
 
 const state = {
-  language: "ru",
+  language: "en",
   theme: "dark",
   projectDir: "",
   planFile: "PLAN.txt",
   mode: "git",
-  version: "0.5.1",
-  busy: false
+  version: "0.5.2",
+  busy: false,
+  lastValidation: null
 };
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
-const t = (key) => (TEXT[state.language] || TEXT.ru)[key] || key;
+const t = (key) => (TEXT[state.language] || TEXT.en)[key] || TEXT.en[key] || key;
 
 function setStatus(message, kind = "normal") {
   $("#status-message").textContent = message;
@@ -167,6 +174,7 @@ function clearProjectView() {
   $("#validation-results").innerHTML = '<div class="empty-state"></div>';
   $("#validation-results .empty-state").textContent = t("run_validation_hint");
   $("#result-indicator").className = "result-indicator";
+  state.lastValidation = null;
 }
 
 function renderTasks(tasks, summary) {
@@ -244,7 +252,27 @@ function renderChangedFiles(files) {
   }
 }
 
+function formatValidationIssue(issue) {
+  const file = String(issue.file || "");
+  if (issue.code === "unplanned_file") {
+    return t("issue_unplanned_file").replace("{file}", () => file);
+  }
+  if (issue.code === "completed_task_regression") {
+    const values = {
+      file,
+      task_id: String(issue.task_id || "?"),
+      task_title: String(issue.task_title || "")
+    };
+    return t("issue_completed_task_regression").replace(
+      /\{(file|task_id|task_title)\}/g,
+      (_match, key) => values[key]
+    );
+  }
+  return issue.message || t("unknown_validation_issue");
+}
+
 function renderValidation(issues, changedFiles, counts) {
+  state.lastValidation = { issues, changedFiles, counts };
   const container = $("#validation-results");
   container.replaceChildren();
   const indicator = $("#result-indicator");
@@ -282,7 +310,7 @@ function renderValidation(issues, changedFiles, counts) {
     badge.className = "result-badge";
     badge.textContent = issue.level === "error" ? "!" : "!";
     const message = document.createElement("span");
-    message.textContent = issue.message || "";
+    message.textContent = formatValidationIssue(issue);
     row.append(badge, message);
     container.appendChild(row);
   }
@@ -408,6 +436,10 @@ function showPage(name) {
 async function updateLanguage(language) {
   state.language = language;
   applyLanguage();
+  if (state.lastValidation) {
+    const { issues, changedFiles, counts } = state.lastValidation;
+    renderValidation(issues, changedFiles, counts);
+  }
   await persistSettings();
 }
 
@@ -423,12 +455,12 @@ async function initialize() {
       window.planGuard.loadSettings(),
       window.planGuard.getInfo()
     ]);
-    state.language = settings.language || "ru";
+    state.language = settings.language || "en";
     state.theme = settings.theme || "dark";
     state.projectDir = settings.projectDir || "";
     state.planFile = settings.planFile || "PLAN.txt";
     state.mode = settings.mode || "git";
-    state.version = info.version || "0.5.1";
+    state.version = info.version || "0.5.2";
 
     $("#sidebar-version").textContent = state.version;
     $("#top-version").textContent = "v" + state.version;
@@ -474,4 +506,6 @@ $$("[data-page]").forEach((button) => button.addEventListener("click", () => sho
 $$("[data-language]").forEach((button) => button.addEventListener("click", () => updateLanguage(button.dataset.language)));
 $$("[data-theme-choice]").forEach((button) => button.addEventListener("click", () => updateTheme(button.dataset.themeChoice)));
 
+applyLanguage();
+applyTheme();
 initialize();

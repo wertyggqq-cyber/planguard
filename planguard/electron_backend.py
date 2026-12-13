@@ -115,7 +115,10 @@ def _validate_project(payload: dict[str, Any]) -> dict[str, Any]:
     protected_paths = {item["file"] for item in protected_issues}
     issues = [
         issue for issue in issues
-        if not (issue.code == "completed_task_regression" and issue.file in protected_paths)
+        if not (
+            issue.code in {"completed_task_regression", "planned_path_deleted"}
+            and issue.file in protected_paths
+        )
     ]
     issue_items = [
         {

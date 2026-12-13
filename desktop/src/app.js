@@ -46,6 +46,7 @@ const TEXT = {
     issue_protection_snapshot_store_invalid: "Хранилище снимка задачи #{task_id} повреждено или содержит недопустимый путь.",
     issue_protection_backup_path_invalid: "Путь резервной копии для защищённого файла недопустим: '{file}'.",
     issue_protection_backup_modified: "Резервная копия защищённого файла изменена или отсутствует: '{file}'.",
+    issue_protection_backup_directory_missing: "Папка в снимке защиты отсутствует: '{file}'.",
     tasks_ready_to_mark: "{count} открытых задач имеют все обязательные пути. Отметьте их выполненными, чтобы обновить прогресс.",
     no_tasks_ready: "Пока нет открытых задач со всеми найденными обязательными путями.",
     unknown_validation_issue: "Не удалось отобразить сообщение проверки",
@@ -117,6 +118,7 @@ const TEXT = {
     issue_protection_snapshot_store_invalid: "The snapshot store for task #{task_id} is damaged or contains an invalid path.",
     issue_protection_backup_path_invalid: "The backup path for a protected file is invalid: '{file}'.",
     issue_protection_backup_modified: "A protected file backup was modified or is missing: '{file}'.",
+    issue_protection_backup_directory_missing: "A directory is missing from the protection snapshot: '{file}'.",
     tasks_ready_to_mark: "{count} open tasks have all required paths. Mark them complete to update project progress.",
     no_tasks_ready: "No open tasks have all required paths yet.",
     unknown_validation_issue: "Could not display this validation issue",
@@ -380,7 +382,8 @@ function formatValidationIssue(issue) {
     protected_symlink_added: "issue_protected_symlink_added",
     protection_snapshot_store_invalid: "issue_protection_snapshot_store_invalid",
     protection_backup_path_invalid: "issue_protection_backup_path_invalid",
-    protection_backup_modified: "issue_protection_backup_modified"
+    protection_backup_modified: "issue_protection_backup_modified",
+    protection_backup_directory_missing: "issue_protection_backup_directory_missing"
   };
   const key = templates[issue.code];
   if (key) {

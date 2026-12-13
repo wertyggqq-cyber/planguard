@@ -141,7 +141,11 @@ def _save_plan(payload: dict[str, Any]) -> dict[str, Any]:
     old_by_id = {task["id"]: task for task in old_tasks}
     newly_completed = [
         task for task in new_tasks
-        if task["done"] and not old_by_id.get(task["id"], {}).get("done", False)
+        if task["done"] and (
+            not old_by_id.get(task["id"], {}).get("done", False)
+            or old_by_id.get(task["id"], {}).get("title") != task.get("title")
+            or old_by_id.get(task["id"], {}).get("files") != task.get("files")
+        )
     ]
     reopened = [
         task for task in old_tasks

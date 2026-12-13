@@ -46,6 +46,14 @@ The PlanGuard desktop app uses Electron with an HTML/CSS/JavaScript interface an
 
 The desktop app includes project and plan selection, task progress, changed-file inspection, Git and No-Git validation, English/Russian language selection, and light/dark themes. Settings are saved between launches. The command-line tool remains available as a separate download for scripts and automation.
 
+## Snapshot integrity and recovery
+
+The desktop application stores snapshot metadata and its HMAC-SHA256 verification key separately in the current user's application-data directory. The key is kept outside both the selected project and the snapshot folder. The application verifies the manifest before using snapshots and checks backup-file hashes during validation and restoration.
+
+Snapshots created by older versions do not have an authentication signature. PlanGuard flags these as legacy/untrusted and disables restoration from them. Reopen and complete each affected task to create a new authenticated baseline.
+
+This improves detection of manifest edits and snapshot-store corruption, but it is not operating-system write protection. A process running as the same user that can access both the application-data key and the snapshot store may still replace both. The desktop key is not a tamper-proof hardware-backed secret. CLI/library callers only get manifest authentication when they explicitly supply an external `integrity_key_file`.
+
 ## Why PlanGuard?
 
 AI coding agents and developers can make changes that drift away from the original implementation plan. PlanGuard adds a simple, file-aware validation step:

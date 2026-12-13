@@ -315,6 +315,51 @@ def _set_task_status(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+
+def _complete_ready_tasks(payload: dict[str, Any]) -> dict[str, Any]:
+    """Complete every open task whose required paths are present, in one save."""
+    project, plan = _paths(payload)
+    loaded = _load_project({**payload, "project_dir": str(project), "plan_file": str(plan)})
+    ready_tasks = [
+        task for task in loaded["tasks"]
+        if not task["done"] and task["paths_required"] > 0 and task["paths_present"]
+    ]
+    if not ready_tasks:
+        loaded["completed_count"] = 0
+        return loaded
+
+    content = loaded["plan_text"]
+    lines = content.splitlines(keepends=True)
+    baseline_task_ids = set()
+    for task in ready_tasks:
+        line_index = int(task["line"]) - 1
+        if line_index < 0 or line_index >= len(lines):
+            raise RuntimeError("Could not locate task line in PLAN.txt: " + str(task["id"]))
+        line = lines[line_index]
+        checkbox_start = line.find("[")
+        if (
+            checkbox_start < 0
+            or checkbox_start + 2 >= len(line)
+            or line[checkbox_start + 2] != "]"
+            or line[checkbox_start + 1] not in {" ", "x", "X"}
+        ):
+            raise RuntimeError("Could not update task checkbox in PLAN.txt: " + str(task["id"]))
+        lines[line_index] = line[:checkbox_start + 1] + "x" + line[checkbox_start + 2:]
+        baseline_task_ids.add(str(task["id"]))
+
+    result = _save_plan(
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "text": "".join(lines),
+            "protection_dir": payload.get("protection_dir"),
+            "protection_key_file": payload.get("protection_key_file"),
+        },
+        baseline_task_ids=baseline_task_ids,
+    )
+    result["completed_count"] = len(ready_tasks)
+    return result
+
 def _restore_path(payload: dict[str, Any]) -> dict[str, str]:
     project, _plan = _paths(payload)
     task_id = str(payload.get("task_id") or "").strip()
@@ -364,6 +409,8 @@ def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
         return _save_plan(payload)
     if method == "set_task_status":
         return _set_task_status(payload)
+    if method == "complete_ready_tasks":
+        return _complete_ready_tasks(payload)
     if method == "restore_protected_path":
         return _restore_path(payload)
     raise ValueError("Unsupported backend operation: " + str(method))

@@ -509,3 +509,57 @@ def test_passive_validation_does_not_create_integrity_key_parent(tmp_path):
     )
 
     assert not key_file.parent.exists()
+
+
+
+def test_complete_ready_tasks_marks_all_present_tasks_and_creates_snapshots(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text(
+        "## Stage\n"
+        "- [ ] First task [files: first.py]\n"
+        "- [ ] Second task [files: assets/]\n"
+        "- [ ] Missing task [files: missing.py]\n",
+        encoding="utf-8",
+    )
+    (project / "first.py").write_text("first", encoding="utf-8")
+    (project / "assets").mkdir()
+    (project / "assets" / "logo.txt").write_text("logo", encoding="utf-8")
+    protection_dir = tmp_path / "user-data" / "protection" / "project-key"
+
+    result = electron_backend.dispatch(
+        "complete_ready_tasks",
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "protection_dir": str(protection_dir),
+        },
+    )
+
+    assert result["completed_count"] == 2
+    assert result["summary"]["done"] == 2
+    assert [task["done"] for task in result["tasks"]] == [True, True, False]
+    assert (protection_dir / "protected.json").is_file()
+    assert set(__import__("json").loads((protection_dir / "protected.json").read_text())["tasks"]) == {"1.1", "1.2"}
+    assert "- [ ] Missing task" in plan.read_text(encoding="utf-8")
+
+
+def test_complete_ready_tasks_does_not_complete_tasks_without_required_paths(tmp_path):
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text(
+        "## Stage\n"
+        "- [ ] No paths\n"
+        "- [ ] Missing path [files: missing.py]\n",
+        encoding="utf-8",
+    )
+
+    result = electron_backend.dispatch(
+        "complete_ready_tasks",
+        {"project_dir": str(tmp_path), "plan_file": str(plan)},
+    )
+
+    assert result["completed_count"] == 0
+    assert result["summary"]["done"] == 0
+    assert "[ ] No paths" in plan.read_text(encoding="utf-8")
+    assert "[ ] Missing path" in plan.read_text(encoding="utf-8")

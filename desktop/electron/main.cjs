@@ -204,13 +204,23 @@ function registerIpcHandlers() {
   ipcMain.handle("plan:validate", (_event, payload) => requestBackend("validate_project", payload));
   ipcMain.handle("plan:create", (_event, payload) => requestBackend("create_plan", payload));
 
-  ipcMain.handle("plan:open", async (_event, planFile) => {
-    if (typeof planFile !== "string" || !path.isAbsolute(planFile)) {
+  ipcMain.handle("plan:open", async (_event, input) => {
+    if (!input || typeof input !== "object" || typeof input.planFile !== "string") {
       throw new Error("Select a valid plan file first.");
     }
+
+    const projectDir = typeof input.projectDir === "string" ? input.projectDir : "";
+    const planFile = path.isAbsolute(input.planFile)
+      ? path.resolve(input.planFile)
+      : path.resolve(projectDir || app.getPath("documents"), input.planFile);
+
+    if (!fs.existsSync(planFile) || !fs.statSync(planFile).isFile()) {
+      throw new Error("Plan file not found: " + planFile);
+    }
+
     const error = await shell.openPath(planFile);
     if (error) throw new Error(error);
-    return { opened: true };
+    return { opened: true, planFile };
   });
 }
 

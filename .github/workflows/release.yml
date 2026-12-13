@@ -64,7 +64,7 @@ jobs:
           if ($packageVersion -ne $version) { throw "Desktop version $packageVersion does not match package version $version." }
           New-Item -ItemType Directory -Force -Path "dist/release/windows" | Out-Null
           Copy-Item "desktop/release/PlanGuard-Setup-$version.exe" "dist/release/windows/"
-          Copy-Item "dist/PlanGuard-CLI.exe" "dist/release/windows/"
+          Copy-Item "dist/PlanGuard-CLI.exe" "dist/release/windows/PlanGuard-CLI-windows-x64.exe"
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
@@ -120,7 +120,7 @@ jobs:
           test -n "$APPIMAGE"
           cp "$APPIMAGE" "dist/release/linux/PlanGuard-$VERSION-x64.AppImage"
           cp "desktop/release/PlanGuard-$VERSION-x64.tar.gz" dist/release/linux/
-          cp dist/PlanGuard-CLI dist/release/linux/
+          cp dist/PlanGuard-CLI dist/release/linux/PlanGuard-CLI-linux-x64
       - name: Upload Linux build
         uses: actions/upload-artifact@v4
         with:
@@ -181,7 +181,7 @@ jobs:
           mkdir -p "dist/release/macos/${{ matrix.arch }}"
           cp "desktop/release/PlanGuard-$VERSION-${{ matrix.arch }}.dmg" "dist/release/macos/${{ matrix.arch }}/"
           cp "desktop/release/PlanGuard-$VERSION-${{ matrix.arch }}.zip" "dist/release/macos/${{ matrix.arch }}/"
-          cp dist/PlanGuard-CLI "dist/release/macos/${{ matrix.arch }}/"
+          cp dist/PlanGuard-CLI "dist/release/macos/${{ matrix.arch }}/PlanGuard-CLI-macos-${{ matrix.arch }}"
       - name: Upload macOS build
         uses: actions/upload-artifact@v4
         with:
@@ -255,16 +255,16 @@ jobs:
           version = sys.argv[1]
           required = [
               f"dist/release/windows/PlanGuard-Setup-{version}.exe",
-              "dist/release/windows/PlanGuard-CLI.exe",
+              "dist/release/windows/PlanGuard-CLI-windows-x64.exe",
               f"dist/release/linux/PlanGuard-{version}-x64.AppImage",
               f"dist/release/linux/PlanGuard-{version}-x64.tar.gz",
-              "dist/release/linux/PlanGuard-CLI",
+              "dist/release/linux/PlanGuard-CLI-linux-x64",
               f"dist/release/macos/x64/PlanGuard-{version}-x64.dmg",
               f"dist/release/macos/x64/PlanGuard-{version}-x64.zip",
-              "dist/release/macos/x64/PlanGuard-CLI",
+              "dist/release/macos/x64/PlanGuard-CLI-macos-x64",
               f"dist/release/macos/arm64/PlanGuard-{version}-arm64.dmg",
               f"dist/release/macos/arm64/PlanGuard-{version}-arm64.zip",
-              "dist/release/macos/arm64/PlanGuard-CLI",
+              "dist/release/macos/arm64/PlanGuard-CLI-macos-arm64",
               "dist/planguard-package.zip",
           ]
           missing = [item for item in required if not Path(item).is_file()]

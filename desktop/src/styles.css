@@ -447,3 +447,6 @@ select { cursor: pointer; min-width: 132px; }
   .button { padding: 0 10px; }
   .data-grid { grid-template-columns: minmax(0, 1.15fr) minmax(280px, .85fr); }
 }
+
+.status-light.status-error { background: var(--red); }
+.status-light.status-success { background: var(--green); }

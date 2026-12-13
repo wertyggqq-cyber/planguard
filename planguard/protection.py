@@ -1,8 +1,9 @@
-"""Local snapshots for files and folders belonging to completed plan tasks.
+"""Snapshots for files and folders belonging to completed plan tasks.
 
-Snapshots are stored inside the project under .planguard/ and are excluded from
-normal project scans. They provide detection and recovery; they do not prevent
-other processes from writing to the project directory.
+The desktop app stores snapshots in its per-user application-data directory,
+outside the project workspace. CLI/library callers may omit storage_dir to use
+a project-local .planguard directory. Snapshots provide detection and recovery;
+they do not prevent another process from writing to project files.
 """
 from __future__ import annotations
 

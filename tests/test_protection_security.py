@@ -346,3 +346,31 @@ def test_authenticated_manifest_refuses_restore_when_key_is_omitted(tmp_path):
     create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
     with pytest.raises(RuntimeError, match="verification key was not supplied"):
         restore_protected_path(project, "1.1", "app.py", storage_dir=storage)
+
+
+def test_validation_reports_modified_authenticated_backup(tmp_path):
+    project = tmp_path / "project"
+    source = project / "src"
+    source.mkdir(parents=True)
+    source_file = source / "app.py"
+    source_file.write_text("original", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect source", "done": True, "files": ["src"]}
+
+    snapshot = create_task_snapshot(
+        project, task, storage_dir=storage, integrity_key_file=key_file
+    )
+    file_entry = next(item for item in snapshot["entries"] if item["kind"] == "file")
+    backup = storage / snapshot["snapshot"] / file_entry["backup"]
+    backup.write_text("modified backup", encoding="utf-8")
+
+    issues = validate_protected_paths(
+        project, [task], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert any(
+        issue["code"] == "protection_backup_modified"
+        and issue["file"] == "src/app.py"
+        and issue["level"] == "error"
+        for issue in issues
+    )

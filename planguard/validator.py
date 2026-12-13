@@ -21,6 +21,8 @@ class ValidationIssue:
     message: str
     file: str = ""
     task_id: str = ""
+    code: str = ""
+    task_title: str = ""
 
 
 def normalize_file_path(path: str) -> str:
@@ -94,6 +96,7 @@ class PlanValidator:
                         level=ValidationResult.WARNING,
                         message=f"Файл '{file}' не указан ни в одной задаче плана",
                         file=file,
+                        code="unplanned_file",
                     ))
                 continue
 
@@ -108,6 +111,8 @@ class PlanValidator:
                     ),
                     file=file,
                     task_id=completed_task.get("id", ""),
+                    code="completed_task_regression",
+                    task_title=str(completed_task.get("title", "")),
                 ))
 
         return issues

@@ -238,3 +238,38 @@ def test_no_git_scan_includes_empty_directories(tmp_path):
 
     entries = get_local_entries(tmp_path, plan)
     assert {"path": "empty-folder", "kind": "directory", "status": "present"} in entries
+
+
+def test_new_files_and_folders_inside_protected_folder_are_reported(tmp_path):
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] Add assets [files: assets/]\n", encoding="utf-8")
+    original = tmp_path / "assets" / "logo.svg"
+    original.parent.mkdir()
+    original.write_text("<svg/>", encoding="utf-8")
+
+    electron_backend.dispatch(
+        "set_task_status",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "task_id": "1.1",
+            "done": True,
+        },
+    )
+
+    new_folder = tmp_path / "assets" / "new"
+    new_folder.mkdir()
+    (new_folder / "unexpected.txt").write_text("extra", encoding="utf-8")
+    (tmp_path / "assets" / "extra.txt").write_text("extra", encoding="utf-8")
+
+    result = electron_backend.dispatch(
+        "validate_project",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "mode": "nogit",
+        },
+    )
+    codes = {item["code"] for item in result["issues"]}
+    assert "protected_folder_added" in codes
+    assert "protected_file_added" in codes

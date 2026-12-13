@@ -521,7 +521,7 @@ def restore_protected_path(
     def safe_snapshot_path(value: str | Path) -> Path:
         if not isinstance(value, (str, Path)):
             raise ValueError("The requested backup path is invalid.")
-        raw_backup = str(value)
+        raw_backup = value.as_posix() if isinstance(value, Path) else value
         if (
             not raw_backup
             or "\\" in raw_backup

@@ -42,6 +42,37 @@ def _protection_storage(payload: dict[str, Any], project: Path) -> Path | None:
     raise ValueError("Protection snapshots must be stored outside the selected project folder.")
 
 
+def _protection_integrity_key(
+    payload: dict[str, Any], project: Path, storage_dir: Path | None
+) -> Path | None:
+    """Accept an Electron-owned key path outside both the project and snapshot directory."""
+    value = payload.get("protection_key_file")
+    if not value:
+        return None
+    raw = Path(str(value)).expanduser()
+    if not raw.is_absolute():
+        raise ValueError("Protection integrity key path must be absolute.")
+    parent = raw.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if parent.is_symlink():
+        raise ValueError("Protection integrity key directory cannot be a symbolic link.")
+    key_path = parent.resolve() / raw.name
+    if key_path.is_symlink():
+        raise ValueError("Protection integrity key cannot be a symbolic link.")
+    for forbidden, label in (
+        (project.resolve(), "project folder"),
+        (storage_dir.resolve(), "snapshot storage") if storage_dir is not None else (None, ""),
+    ):
+        if forbidden is None:
+            continue
+        try:
+            key_path.relative_to(forbidden)
+        except ValueError:
+            continue
+        raise ValueError("Protection integrity key must be outside the " + label + ".")
+    return key_path
+
+
 def _paths(payload: dict[str, Any]) -> tuple[Path, Path]:
     project_value = str(payload.get("project_dir") or "").strip()
     if not project_value:
@@ -129,11 +160,14 @@ def _validate_project(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
     protection_dir = _protection_storage(payload, project)
+    integrity_key_file = _protection_integrity_key(payload, project, protection_dir)
     snapshot_issues = ensure_task_snapshots(
-        project, loaded["tasks"], storage_dir=protection_dir
+        project, loaded["tasks"], storage_dir=protection_dir,
+        integrity_key_file=integrity_key_file,
     )
     protected_issues = validate_protected_paths(
-        project, loaded["tasks"], storage_dir=protection_dir
+        project, loaded["tasks"], storage_dir=protection_dir,
+        integrity_key_file=integrity_key_file,
     )
     protected_paths = {item["file"] for item in protected_issues}
     issues = [
@@ -207,20 +241,30 @@ def _save_plan(payload: dict[str, Any]) -> dict[str, Any]:
     ]
 
     protection_dir = _protection_storage(payload, project)
+    integrity_key_file = _protection_integrity_key(payload, project, protection_dir)
     created_snapshots = []
     try:
         for task in newly_completed:
-            snapshot = create_task_snapshot(project, task, storage_dir=protection_dir)
+            snapshot = create_task_snapshot(
+                project, task, storage_dir=protection_dir,
+                integrity_key_file=integrity_key_file,
+            )
             if snapshot is not None:
                 created_snapshots.append(task["id"])
         _write_plan(plan, content)
     except Exception:
         for task_id in created_snapshots:
-            remove_task_protection(project, task_id, storage_dir=protection_dir)
+            remove_task_protection(
+                project, task_id, storage_dir=protection_dir,
+                integrity_key_file=integrity_key_file,
+            )
         raise
 
     for task in reopened:
-        remove_task_protection(project, task["id"], storage_dir=protection_dir)
+        remove_task_protection(
+            project, task["id"], storage_dir=protection_dir,
+            integrity_key_file=integrity_key_file,
+        )
 
     return _load_project({"project_dir": str(project), "plan_file": str(plan)})
 
@@ -257,6 +301,7 @@ def _set_task_status(payload: dict[str, Any]) -> dict[str, Any]:
         "plan_file": str(plan),
         "text": "".join(lines),
         "protection_dir": payload.get("protection_dir"),
+        "protection_key_file": payload.get("protection_key_file"),
     })
 
 
@@ -265,8 +310,10 @@ def _restore_path(payload: dict[str, Any]) -> dict[str, str]:
     task_id = str(payload.get("task_id") or "").strip()
     relative = str(payload.get("path") or "").strip()
     protection_dir = _protection_storage(payload, project)
+    integrity_key_file = _protection_integrity_key(payload, project, protection_dir)
     restored = restore_protected_path(
-        project, task_id, relative, storage_dir=protection_dir
+        project, task_id, relative, storage_dir=protection_dir,
+        integrity_key_file=integrity_key_file,
     )
     return {"restored": restored}
 

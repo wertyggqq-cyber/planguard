@@ -25,6 +25,22 @@ from .protection import (
 from .validator import PlanValidator, ValidationResult
 
 
+def _protection_storage(payload: dict[str, Any], project: Path) -> Path | None:
+    """Accept only an external snapshot directory supplied by Electron's main process."""
+    value = payload.get("protection_dir")
+    if not value:
+        return None
+    raw = Path(str(value)).expanduser()
+    if raw.is_symlink():
+        raise ValueError("The protection storage path cannot be a symbolic link.")
+    storage = raw.resolve()
+    try:
+        storage.relative_to(project.resolve())
+    except ValueError:
+        return storage
+    raise ValueError("Protection snapshots must be stored outside the selected project folder.")
+
+
 def _paths(payload: dict[str, Any]) -> tuple[Path, Path]:
     project_value = str(payload.get("project_dir") or "").strip()
     if not project_value:
@@ -111,7 +127,10 @@ def _validate_project(payload: dict[str, Any]) -> dict[str, Any]:
         path_kinds=path_kinds,
     )
 
-    protected_issues = validate_protected_paths(project, loaded["tasks"])
+    protection_dir = _protection_storage(payload, project)
+    protected_issues = validate_protected_paths(
+        project, loaded["tasks"], storage_dir=protection_dir
+    )
     protected_paths = {item["file"] for item in protected_issues}
     issues = [
         issue for issue in issues
@@ -183,20 +202,21 @@ def _save_plan(payload: dict[str, Any]) -> dict[str, Any]:
         )
     ]
 
+    protection_dir = _protection_storage(payload, project)
     created_snapshots = []
     try:
         for task in newly_completed:
-            snapshot = create_task_snapshot(project, task)
+            snapshot = create_task_snapshot(project, task, storage_dir=protection_dir)
             if snapshot is not None:
                 created_snapshots.append(task["id"])
         _write_plan(plan, content)
     except Exception:
         for task_id in created_snapshots:
-            remove_task_protection(project, task_id)
+            remove_task_protection(project, task_id, storage_dir=protection_dir)
         raise
 
     for task in reopened:
-        remove_task_protection(project, task["id"])
+        remove_task_protection(project, task["id"], storage_dir=protection_dir)
 
     return _load_project({"project_dir": str(project), "plan_file": str(plan)})
 
@@ -232,6 +252,7 @@ def _set_task_status(payload: dict[str, Any]) -> dict[str, Any]:
         "project_dir": str(project),
         "plan_file": str(plan),
         "text": "".join(lines),
+        "protection_dir": payload.get("protection_dir"),
     })
 
 
@@ -239,7 +260,10 @@ def _restore_path(payload: dict[str, Any]) -> dict[str, str]:
     project, _plan = _paths(payload)
     task_id = str(payload.get("task_id") or "").strip()
     relative = str(payload.get("path") or "").strip()
-    restored = restore_protected_path(project, task_id, relative)
+    protection_dir = _protection_storage(payload, project)
+    restored = restore_protected_path(
+        project, task_id, relative, storage_dir=protection_dir
+    )
     return {"restored": restored}
 
 

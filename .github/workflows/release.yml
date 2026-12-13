@@ -116,7 +116,9 @@ jobs:
           test "$TAG_VERSION" = "$VERSION"
           test "$(node -p "require('./desktop/package.json').version")" = "$VERSION"
           mkdir -p dist/release/linux
-          cp "desktop/release/PlanGuard-$VERSION-x64.AppImage" dist/release/linux/
+          APPIMAGE="$(find desktop/release -maxdepth 1 -type f -name "PlanGuard-$VERSION-*.AppImage" -print -quit)"
+          test -n "$APPIMAGE"
+          cp "$APPIMAGE" "dist/release/linux/PlanGuard-$VERSION-x64.AppImage"
           cp "desktop/release/PlanGuard-$VERSION-x64.tar.gz" dist/release/linux/
           cp dist/PlanGuard-CLI dist/release/linux/
       - name: Upload Linux build

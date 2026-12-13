@@ -631,7 +631,7 @@ async function initialize() {
     state.projectDir = settings.projectDir || "";
     state.planFile = settings.planFile || "PLAN.txt";
     state.mode = settings.mode || "git";
-    state.version = info.version || "0.5.2";
+    state.version = info.version || "0.6.0";
 
     $("#sidebar-version").textContent = state.version;
     $("#top-version").textContent = "v" + state.version;

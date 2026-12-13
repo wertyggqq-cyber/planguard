@@ -138,6 +138,8 @@ def _validate(
                     "message": issue.message,
                     "file": issue.file,
                     "task_id": issue.task_id,
+                    "code": issue.code,
+                    "task_title": issue.task_title,
                 }
                 for issue in issues
             ],

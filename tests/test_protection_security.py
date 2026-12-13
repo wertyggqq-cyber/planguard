@@ -623,3 +623,19 @@ def test_explicit_recompletion_reseals_a_baseline_replaced_task(tmp_path):
         project, [changed], storage_dir=storage, integrity_key_file=key_file
     )
     assert not any(issue["code"] in {"protection_baseline_replaced", "protection_manifest_untrusted"} for issue in trusted)
+
+
+
+def test_passive_key_lookup_does_not_create_missing_parent_directories(tmp_path):
+    from planguard.protection import _get_integrity_key
+
+    project = tmp_path / "project"
+    project.mkdir()
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "never" / "created" / "keys" / "project.key"
+
+    with pytest.raises(RuntimeError, match="integrity key is missing"):
+        _get_integrity_key(project, storage, key_file, create=False)
+
+    assert not (tmp_path / "never").exists()
+    assert not storage.exists()

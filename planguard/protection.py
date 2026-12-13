@@ -252,7 +252,17 @@ def _get_integrity_key(
         raise ValueError("The protection integrity key path must be absolute.")
 
     parent = raw_key_path.parent
-    parent.mkdir(parents=True, exist_ok=True)
+    # Passive reads must not create the application-data directory tree.
+    # A missing parent means the key is absent; only an explicit create path
+    # may provision directories.
+    if not parent.exists():
+        if not create:
+            raise RuntimeError(
+                "The protection integrity key is missing. Refusing to trust or restore signed snapshots."
+            )
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "posix":
+            os.chmod(parent, 0o700)
     if parent.is_symlink():
         raise RuntimeError("The protection integrity key directory cannot be a symbolic link.")
     lexical_parent = Path(os.path.abspath(parent))

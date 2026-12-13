@@ -225,15 +225,23 @@ async function writePlanDeletionNotice(projectDir) {
 
 function checkMonitoredPlan() {
   if (!monitoredPlan || planDeletionCheckInFlight) return;
+  const current = monitoredPlan;
   planDeletionCheckInFlight = true;
-  fs.promises.stat(monitoredPlan.planPath).then((info) => {
+  fs.promises.stat(current.planPath).then((info) => {
+    if (monitoredPlan !== current) return;
     if (!info.isFile()) throw Object.assign(new Error("Plan path is not a file"), { code: "ENOENT" });
-    monitoredPlan.wasPresent = true;
+    current.wasPresent = true;
   }).catch((error) => {
-    if (error && error.code === "ENOENT" && monitoredPlan.wasPresent && !monitoredPlan.noticeWritten) {
-      monitoredPlan.noticeWritten = true;
-      writePlanDeletionNotice(monitoredPlan.projectDir).catch((noticeError) => {
-        monitoredPlan.noticeWritten = false;
+    if (
+      monitoredPlan === current
+      && error
+      && error.code === "ENOENT"
+      && current.wasPresent
+      && !current.noticeWritten
+    ) {
+      current.noticeWritten = true;
+      writePlanDeletionNotice(current.projectDir).catch((noticeError) => {
+        current.noticeWritten = false;
         if (!app.isPackaged) console.error("Could not create PLAN.txt deletion notice:", noticeError);
       });
     }

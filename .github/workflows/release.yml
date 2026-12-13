@@ -294,7 +294,8 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: main
           generate_release_notes: true
-          make_latest: true
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
+          make_latest: ${{ contains(env.RELEASE_TAG, '-') && 'false' || 'true' }}
           fail_on_unmatched_files: true
           files: |
             dist/release/windows/*

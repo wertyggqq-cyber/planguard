@@ -102,3 +102,139 @@ def test_handle_request_preserves_request_id():
     assert response["id"] == 4
     assert response["ok"] is True
     assert response["data"]["version"] == electron_backend.__version__
+
+
+def test_load_project_includes_plan_text_and_source_line_numbers(tmp_path):
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text(
+        "# Project\n\n## Stage\n- [ ] Create app [files: app.py]\n",
+        encoding="utf-8",
+    )
+
+    result = electron_backend.dispatch(
+        "load_project",
+        {"project_dir": str(tmp_path), "plan_file": str(plan)},
+    )
+
+    assert result["plan_text"].startswith("# Project")
+    assert result["tasks"][0]["line"] == 4
+
+
+def test_save_plan_updates_tasks_and_progress(tmp_path):
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] First task [files: first.py]\n", encoding="utf-8")
+    (tmp_path / "first.py").write_text("print('first')", encoding="utf-8")
+
+    result = electron_backend.dispatch(
+        "save_plan",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "text": (
+                "## Stage\n"
+                "- [x] First task [files: first.py]\n"
+                "- [ ] Second task [files: second.py]\n"
+            ),
+        },
+    )
+
+    assert result["summary"] == {"total": 2, "done": 1, "open": 1, "progress": "1/2"}
+    assert "[x] First task" in plan.read_text(encoding="utf-8")
+
+
+def test_task_completion_requires_expected_paths_and_creates_recovery_snapshot(tmp_path):
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] Create app [files: src/app.py]\n", encoding="utf-8")
+    source = tmp_path / "src" / "app.py"
+    source.parent.mkdir()
+    source.write_text("original", encoding="utf-8")
+
+    result = electron_backend.dispatch(
+        "set_task_status",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "task_id": "1.1",
+            "done": True,
+        },
+    )
+    assert result["summary"]["done"] == 1
+    assert "[x] Create app" in plan.read_text(encoding="utf-8")
+
+    source.write_text("changed", encoding="utf-8")
+    validation = electron_backend.dispatch(
+        "validate_project",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "mode": "nogit",
+        },
+    )
+    issue = next(item for item in validation["issues"] if item["code"] == "protected_file_modified")
+    assert issue["file"] == "src/app.py"
+    assert issue["restore_available"] is True
+
+    restored = electron_backend.dispatch(
+        "restore_protected_path",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "task_id": "1.1",
+            "path": "src/app.py",
+        },
+    )
+    assert restored["restored"] == "src/app.py"
+    assert source.read_text(encoding="utf-8") == "original"
+
+
+def test_deleted_protected_folder_can_be_restored(tmp_path):
+    import shutil
+
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] Add assets [files: assets/]\n", encoding="utf-8")
+    image = tmp_path / "assets" / "logo.svg"
+    image.parent.mkdir()
+    image.write_text("<svg/>", encoding="utf-8")
+
+    electron_backend.dispatch(
+        "set_task_status",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "task_id": "1.1",
+            "done": True,
+        },
+    )
+    shutil.rmtree(tmp_path / "assets")
+
+    validation = electron_backend.dispatch(
+        "validate_project",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "mode": "nogit",
+        },
+    )
+    assert any(item["code"] == "protected_folder_deleted" for item in validation["issues"])
+
+    electron_backend.dispatch(
+        "restore_protected_path",
+        {
+            "project_dir": str(tmp_path),
+            "plan_file": str(plan),
+            "task_id": "1.1",
+            "path": "assets/",
+        },
+    )
+    assert image.read_text(encoding="utf-8") == "<svg/>"
+
+
+def test_no_git_scan_includes_empty_directories(tmp_path):
+    from planguard.cli import get_local_entries
+
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] Prepare folder [files: empty-folder/]\n", encoding="utf-8")
+    (tmp_path / "empty-folder").mkdir()
+
+    entries = get_local_entries(tmp_path, plan)
+    assert {"path": "empty-folder", "kind": "directory", "status": "present"} in entries

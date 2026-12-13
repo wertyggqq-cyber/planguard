@@ -374,3 +374,20 @@ def test_validation_reports_modified_authenticated_backup(tmp_path):
         and issue["level"] == "error"
         for issue in issues
     )
+
+
+def test_deleting_authenticated_manifest_is_detected(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("print('trusted')", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    (storage / "protected.json").unlink()
+
+    with pytest.raises(RuntimeError, match="manifest is missing"):
+        validate_protected_paths(
+            project, [task], storage_dir=storage, integrity_key_file=key_file
+        )

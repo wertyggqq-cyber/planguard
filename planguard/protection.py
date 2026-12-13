@@ -25,7 +25,10 @@ def _inside_project(project: Path, value: str) -> tuple[Path, str]:
     if not raw:
         raise ValueError("A protected path cannot be empty.")
     candidate = Path(raw).expanduser()
-    target = candidate.resolve() if candidate.is_absolute() else (project / candidate).resolve()
+    unresolved = candidate if candidate.is_absolute() else project / candidate
+    if unresolved.is_symlink():
+        raise ValueError("Symbolic links cannot be protected or restored: " + str(value))
+    target = unresolved.resolve()
     try:
         relative = target.relative_to(project.resolve()).as_posix()
     except ValueError as exc:
@@ -198,6 +201,7 @@ def validate_protected_paths(project: Path, tasks: list[dict[str, Any]]) -> list
         expected_files = {
             entry["path"] for entry in entries if entry.get("kind") == "file"
         }
+        seen_added = set()
         for folder in directory_roots:
             folder_path = project / Path(folder)
             if not folder_path.is_dir():
@@ -206,7 +210,8 @@ def validate_protected_paths(project: Path, tasks: list[dict[str, Any]]) -> list
                 if kind != "file":
                     continue
                 relative = source.relative_to(project).as_posix()
-                if relative not in expected_files:
+                if relative not in expected_files and relative not in seen_added:
+                    seen_added.add(relative)
                     issues.append({
                         "level": "warning", "code": "protected_file_added",
                         "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
@@ -229,11 +234,22 @@ def restore_protected_path(project: Path, task_id: str, relative_path: str) -> s
     if not entry or not entry.get("backup") and entry.get("kind") != "directory":
         raise FileNotFoundError("The requested path is not present in the saved snapshot: " + relative)
 
-    snapshot_root = project / Path(record["snapshot"])
+    protection_root = (project / STATE_DIR / "protected").resolve()
+    snapshot_root = (project / Path(record["snapshot"])).resolve()
+    try:
+        snapshot_root.relative_to(protection_root)
+    except ValueError as exc:
+        raise ValueError("The saved snapshot path is outside PlanGuard's protection storage.") from exc
     if entry.get("kind") == "directory":
-        source = snapshot_root / "files" / Path(relative)
+        source = (snapshot_root / "files" / Path(relative)).resolve()
+        try:
+            source.relative_to(snapshot_root)
+        except ValueError as exc:
+            raise ValueError("The requested backup path is invalid.") from exc
         if not source.is_dir():
             raise FileNotFoundError("The folder snapshot is missing: " + relative)
+        if target.is_file():
+            target.unlink()
         target.mkdir(parents=True, exist_ok=True)
         for current, directories, filenames in os.walk(source):
             relative_current = Path(current).relative_to(source)
@@ -245,7 +261,13 @@ def restore_protected_path(project: Path, task_id: str, relative_path: str) -> s
                     continue
                 shutil.copy2(file_source, destination_dir / name)
     else:
-        source = snapshot_root / Path(entry["backup"])
+        source = (snapshot_root / Path(entry["backup"])).resolve()
+        try:
+            source.relative_to(snapshot_root)
+        except ValueError as exc:
+            raise ValueError("The requested backup path is invalid.") from exc
+        if target.is_dir():
+            shutil.rmtree(target)
         if not source.is_file():
             raise FileNotFoundError("The file snapshot is missing: " + relative)
         target.parent.mkdir(parents=True, exist_ok=True)

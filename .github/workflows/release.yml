@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   windows-build:
     name: Build Windows desktop app and CLI
@@ -272,6 +276,17 @@ jobs:
               raise SystemExit("Missing release files: " + ", ".join(missing))
           print("All release files are present.")
           PY
+      - name: Normalize CLI permissions and generate checksums
+        run: |
+          chmod +x dist/release/linux/PlanGuard-CLI-linux-x64
+          chmod +x dist/release/macos/x64/PlanGuard-CLI-macos-x64
+          chmod +x dist/release/macos/arm64/PlanGuard-CLI-macos-arm64
+          cd dist/release
+          find . -type f ! -name "SHA256SUMS.txt" -printf '%P\0' \
+            | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Publish GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
@@ -286,4 +301,5 @@ jobs:
             dist/release/linux/*
             dist/release/macos/x64/*
             dist/release/macos/arm64/*
+            dist/release/SHA256SUMS.txt
             dist/planguard-package.zip

@@ -266,6 +266,16 @@ def _load_state(
     if path.parent.is_symlink() or path.is_symlink():
         raise RuntimeError("PlanGuard's protection storage cannot contain symbolic links.")
     if not path.is_file():
+        if integrity_key_file is not None:
+            try:
+                _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+            except RuntimeError as exc:
+                if "integrity key is missing" in str(exc):
+                    return {"tasks": {}}
+                raise
+            raise RuntimeError(
+                "The authenticated protection manifest is missing while its integrity key still exists. Refusing to create a new baseline silently."
+            )
         return {"tasks": {}}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -562,7 +572,8 @@ def validate_protected_paths(
     state = _load_state(project, storage_dir, integrity_key_file)
     done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
     issues: list[dict[str, Any]] = []
-    for untrusted_task_id in sorted(_manifest_untrusted_tasks(state)):
+    untrusted_tasks = _manifest_untrusted_tasks(state)
+    for untrusted_task_id in sorted(untrusted_tasks):
         record = state.get("tasks", {}).get(untrusted_task_id, {})
         issues.append({
             "level": "warning",
@@ -738,6 +749,8 @@ def validate_protected_paths(
                 continue
             try:
                 snapshot_root = _safe_snapshot_root(storage_root, record.get("snapshot"))
+                if not snapshot_root.is_dir():
+                    raise FileNotFoundError("The snapshot directory is missing.")
             except (OSError, ValueError, RuntimeError):
                 issues.append({
                     "level": "error", "code": "protection_snapshot_store_invalid",

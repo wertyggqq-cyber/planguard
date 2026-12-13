@@ -198,3 +198,151 @@ def test_validation_rejects_traversal_in_manifest_directory_root(tmp_path):
 
     assert any(issue["code"] == "protection_manifest_invalid_path" for issue in issues)
     assert not any(issue["file"] == "../outside/unexpected.txt" for issue in issues)
+
+
+def test_authenticated_manifest_detects_metadata_tampering(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "app.py"
+    source.write_text("print('trusted')", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    assert key_file.is_file()
+    assert len(key_file.read_bytes()) == 32
+    if __import__("os").name == "posix":
+        assert key_file.stat().st_mode & 0o777 == 0o600
+
+    manifest_path = storage / "protected.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["tasks"]["1.1"]["title"] = "Tampered task title"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="manifest integrity check failed"):
+        validate_protected_paths(
+            project, [task], storage_dir=storage, integrity_key_file=key_file
+        )
+
+
+def test_authenticated_manifest_detects_removed_task_record(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("print('trusted')", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    manifest_path = storage / "protected.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["tasks"].pop("1.1")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="manifest integrity check failed"):
+        restore_protected_path(
+            project, "1.1", "app.py", storage_dir=storage, integrity_key_file=key_file
+        )
+
+
+def test_signed_manifest_requires_its_original_key(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("print('trusted')", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    key_file.unlink()
+
+    with pytest.raises(RuntimeError, match="integrity key is missing"):
+        restore_protected_path(
+            project, "1.1", "app.py", storage_dir=storage, integrity_key_file=key_file
+        )
+
+
+def test_key_must_be_outside_project_and_snapshot_storage(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("print('trusted')", encoding="utf-8")
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+    storage = tmp_path / "user-data" / "protection" / "project"
+
+    with pytest.raises(ValueError, match="outside the project folder"):
+        create_task_snapshot(
+            project, task, storage_dir=storage,
+            integrity_key_file=project / "protection.key",
+        )
+
+    with pytest.raises(ValueError, match="outside the snapshot storage"):
+        create_task_snapshot(
+            project, task, storage_dir=storage,
+            integrity_key_file=storage / "protection.key",
+        )
+
+
+def test_legacy_manifest_is_flagged_and_requires_a_new_snapshot(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "app.py"
+    source.write_text("print('legacy')", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    # Simulate a manifest created by the previous, unauthenticated version.
+    create_task_snapshot(project, task, storage_dir=storage)
+    issues = validate_protected_paths(
+        project, [task], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert any(issue["code"] == "protection_manifest_untrusted" for issue in issues)
+
+    with pytest.raises(RuntimeError, match="not authenticated"):
+        restore_protected_path(
+            project, "1.1", "app.py", storage_dir=storage, integrity_key_file=key_file
+        )
+
+    # Re-completing the task creates a fresh authenticated baseline for this task.
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    issues = validate_protected_paths(
+        project, [task], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert not any(issue["code"] == "protection_manifest_untrusted" for issue in issues)
+    assert restore_protected_path(
+        project, "1.1", "app.py", storage_dir=storage, integrity_key_file=key_file
+    ) == "app.py"
+
+
+def test_legacy_manifest_keeps_other_tasks_untrusted_when_one_is_resealed(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "a.py").write_text("a", encoding="utf-8")
+    (project / "b.py").write_text("b", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task_a = {"id": "1.1", "title": "Protect A", "done": True, "files": ["a.py"]}
+    task_b = {"id": "1.2", "title": "Protect B", "done": True, "files": ["b.py"]}
+
+    create_task_snapshot(project, task_a, storage_dir=storage)
+    create_task_snapshot(project, task_b, storage_dir=storage)
+
+    create_task_snapshot(project, task_a, storage_dir=storage, integrity_key_file=key_file)
+    issues = validate_protected_paths(
+        project, [task_a, task_b], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert [issue["task_id"] for issue in issues if issue["code"] == "protection_manifest_untrusted"] == ["1.2"]
+
+
+def test_authenticated_manifest_refuses_restore_when_key_is_omitted(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("print('trusted')", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    with pytest.raises(RuntimeError, match="verification key was not supplied"):
+        restore_protected_path(project, "1.1", "app.py", storage_dir=storage)

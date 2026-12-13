@@ -61,6 +61,8 @@ def test_validate_project_reports_unplanned_files(tmp_path):
 
     assert result["counts"]["warnings"] == 1
     assert result["issues"][0]["file"] == "notes.txt"
+    assert result["issues"][0]["code"] == "unplanned_file"
+    assert result["issues"][0]["task_title"] == ""
 
 
 def test_create_plan_does_not_overwrite_existing_file(tmp_path):

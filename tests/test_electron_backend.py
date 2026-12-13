@@ -517,10 +517,10 @@ def test_complete_ready_tasks_marks_all_present_tasks_and_creates_snapshots(tmp_
     project.mkdir()
     plan = project / "PLAN.txt"
     plan.write_text(
-        "## Stage\\n"
-        "- [ ] First task [files: first.py]\\n"
-        "- [ ] Second task [files: assets/]\\n"
-        "- [ ] Missing task [files: missing.py]\\n",
+        "## Stage\n"
+        "- [ ] First task [files: first.py]\n"
+        "- [ ] Second task [files: assets/]\n"
+        "- [ ] Missing task [files: missing.py]\n",
         encoding="utf-8",
     )
     (project / "first.py").write_text("first", encoding="utf-8")
@@ -548,9 +548,9 @@ def test_complete_ready_tasks_marks_all_present_tasks_and_creates_snapshots(tmp_
 def test_complete_ready_tasks_does_not_complete_tasks_without_required_paths(tmp_path):
     plan = tmp_path / "PLAN.txt"
     plan.write_text(
-        "## Stage\\n"
-        "- [ ] No paths\\n"
-        "- [ ] Missing path [files: missing.py]\\n",
+        "## Stage\n"
+        "- [ ] No paths\n"
+        "- [ ] Missing path [files: missing.py]\n",
         encoding="utf-8",
     )
 

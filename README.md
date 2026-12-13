@@ -46,6 +46,43 @@ The PlanGuard desktop app uses Electron with an HTML/CSS/JavaScript interface an
 
 The desktop app includes project and plan selection, task progress, changed-file inspection, Git and No-Git validation, English/Russian language selection, and light/dark themes. Settings are saved between launches. The command-line tool remains available as a separate download for scripts and automation.
 
+## Snapshot integrity and recovery
+
+The desktop application stores snapshot metadata and its HMAC-SHA256 verification key separately in the current user's application-data directory. The key is kept outside both the selected project and the snapshot folder. A second HMAC-authenticated generation checkpoint is stored beside the key, so replacing the current manifest with an older, previously valid signed copy is detected. Manifest updates use a prepared pending file so an interrupted commit can be recovered without accepting an older generation. The application also checks backup-file hashes during validation and restoration.
+
+Snapshots created by older versions do not have an authentication signature. PlanGuard flags these as legacy/untrusted and disables restoration from every issue associated with those tasks. Reopen and complete each affected task through the desktop interface to create a new authenticated baseline.
+
+PlanGuard never creates a trusted baseline merely because a completed task has no snapshot or its title/paths no longer match the saved baseline. Such tasks are reported as missing or untrusted. To deliberately approve a new baseline, reopen the task and then complete it through the desktop task-status control. Editing the plan text or running validation alone cannot establish a replacement baseline.
+
+This improves detection of manifest edits, rollback, and snapshot-store corruption, but it is not operating-system write protection. A process running as the same user that can access both the application-data key/checkpoint and the snapshot store may still replace them. On POSIX systems the key and checkpoint are restricted to owner-only permissions; on Windows they use the inherited application-data directory ACL, and PlanGuard does not install a separate SID-restricted ACL. The desktop key is not a tamper-proof hardware-backed secret. There is no automatic key rotation or recovery flow: loss or compromise of the key makes existing authenticated snapshots unusable until protection storage is reset and new baselines are created. CLI/library callers only get manifest authentication when they explicitly supply an external `integrity_key_file`.
+
+### Recovery after an interrupted or inconsistent snapshot-store update
+
+A checkpoint/manifest mismatch is treated as possible tampering. PlanGuard deliberately does not roll back the checkpoint or silently accept the older manifest. If the valid pending file is unavailable, recovery requires an explicit reset and new baselines. Do not reset the store when you suspect an attacker changed the project; first preserve the evidence and recover from a known-good backup.
+
+1. Close PlanGuard and back up both the project's snapshot directory and its matching key/checkpoint files. Do not delete only one of these files.
+2. Locate Electron's current-user `userData` directory (the value returned by `app.getPath("userData")`). The per-project directory name is the SHA-256 of the canonical project path; Windows paths are lower-cased before hashing. Replace both example absolute paths in this script with the actual project and `userData` paths. The script prints the matching locations:
+
+   ```python
+   import hashlib
+   import os
+   from pathlib import Path
+
+   project = Path(r"/absolute/path/to/project").expanduser().resolve()
+   user_data = Path(r"/absolute/path/to/userData").expanduser()
+   normalized = str(project).lower() if os.name == "nt" else str(project)
+   project_key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+   print("snapshot directory:", user_data / "protection" / project_key)
+   print("integrity key:", user_data / "protection-keys" / (project_key + ".key"))
+   print("generation checkpoint:", user_data / "protection-keys" / (project_key + ".key.state"))
+   ```
+
+3. Only after backing up the old data and reviewing the current workspace, remove the matching snapshot directory, key file, and `.key.state` checkpoint together. This discards all previous protection history for that project.
+4. Reopen PlanGuard. For every task that is still marked complete, use the interface to reopen it and then complete it again. Each explicit completion creates a new baseline from the current workspace.
+
+A reset is destructive and makes the current workspace the new trusted starting point. It is not a way to recover the contents of old snapshots. If the current files may already be compromised, restore the project and protection data from a known-good backup instead.
+
+
 ## Why PlanGuard?
 
 AI coding agents and developers can make changes that drift away from the original implementation plan. PlanGuard adds a simple, file-aware validation step:

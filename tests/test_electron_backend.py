@@ -382,7 +382,7 @@ def test_no_git_scan_reports_build_and_dist_directories(tmp_path):
 
 
 
-def test_validate_bootstraps_snapshot_for_task_marked_done_in_plan(tmp_path):
+def test_validate_requires_explicit_completion_before_creating_snapshot(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     plan = project / "PLAN.txt"
@@ -390,29 +390,30 @@ def test_validate_bootstraps_snapshot_for_task_marked_done_in_plan(tmp_path):
     source = project / "app.py"
     source.write_text("original", encoding="utf-8")
     protection_dir = tmp_path / "user-data" / "protection" / "project-key"
+    payload = {
+        "project_dir": str(project),
+        "plan_file": str(plan),
+        "mode": "nogit",
+        "protection_dir": str(protection_dir),
+    }
 
-    first = electron_backend.dispatch(
-        "validate_project",
-        {
-            "project_dir": str(project),
-            "plan_file": str(plan),
-            "mode": "nogit",
-            "protection_dir": str(protection_dir),
-        },
+    first = electron_backend.dispatch("validate_project", payload)
+    assert any(item["code"] == "protection_baseline_missing" for item in first["issues"])
+    assert not (protection_dir / "protected.json").exists()
+
+    # Only the explicit task-status transition is allowed to establish a baseline.
+    electron_backend.dispatch(
+        "set_task_status",
+        {**payload, "task_id": "1.1", "done": False},
     )
-    assert not any(item["code"] == "completed_task_snapshot_missing" for item in first["issues"])
+    electron_backend.dispatch(
+        "set_task_status",
+        {**payload, "task_id": "1.1", "done": True},
+    )
     assert (protection_dir / "protected.json").is_file()
 
     source.write_text("changed", encoding="utf-8")
-    second = electron_backend.dispatch(
-        "validate_project",
-        {
-            "project_dir": str(project),
-            "plan_file": str(plan),
-            "mode": "nogit",
-            "protection_dir": str(protection_dir),
-        },
-    )
+    second = electron_backend.dispatch("validate_project", payload)
     assert any(item["code"] == "protected_file_modified" for item in second["issues"])
 
 
@@ -437,3 +438,51 @@ def test_validate_reports_done_task_with_missing_paths_and_no_snapshot(tmp_path)
     assert issue["missing_paths"] == ["missing.py"]
     assert issue["task_id"] == "1.1"
     assert not (protection_dir / "protected.json").exists()
+
+
+def test_validate_project_uses_external_key_to_authenticate_manifest(tmp_path):
+    import json
+
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text(
+        "## Stage\n- [x] Protect app [files: app.py]\n",
+        encoding="utf-8",
+    )
+    (project / "app.py").write_text("print('safe')", encoding="utf-8")
+    protection_dir = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    payload = {
+        "project_dir": str(project),
+        "plan_file": str(plan),
+        "mode": "nogit",
+        "protection_dir": str(protection_dir),
+        "protection_key_file": str(key_file),
+    }
+
+    first = electron_backend.dispatch("validate_project", payload)
+    assert any(issue["code"] == "protection_baseline_missing" for issue in first["issues"])
+    assert not key_file.exists()
+    assert not (protection_dir / "protected.json").exists()
+
+    # The first trusted snapshot is created only after an explicit reopen -> complete action.
+    electron_backend.dispatch(
+        "set_task_status", {**payload, "task_id": "1.1", "done": False}
+    )
+    electron_backend.dispatch(
+        "set_task_status", {**payload, "task_id": "1.1", "done": True}
+    )
+    assert key_file.is_file()
+    assert (protection_dir / "protected.json").is_file()
+    trusted = electron_backend.dispatch("validate_project", payload)
+    assert not any(issue["code"] == "protection_manifest_untrusted" for issue in trusted["issues"])
+
+    manifest_path = protection_dir / "protected.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["tasks"]["1.1"]["title"] = "Changed without key"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    import pytest
+    with pytest.raises(RuntimeError, match="manifest integrity check failed"):
+        electron_backend.dispatch("validate_project", payload)

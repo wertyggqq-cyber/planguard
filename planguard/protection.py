@@ -8,10 +8,13 @@ they do not prevent another process from writing to project files.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import ntpath
 import os
+import secrets
 import shutil
+import stat
 import tempfile
 import uuid
 from pathlib import Path
@@ -92,38 +95,511 @@ def _state_path(project: Path, storage_dir: Path | str | None = None) -> Path:
     return _storage_root(project, storage_dir) / STATE_FILE
 
 
-def _load_state(project: Path, storage_dir: Path | str | None = None) -> dict[str, Any]:
+def _canonical_state_bytes(state: dict[str, Any]) -> bytes:
+    payload = {
+        key: value for key, value in state.items()
+        if key not in {"integrity", "_planguard_legacy_unsealed"}
+    }
+    return json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def _generation_checkpoint_path(key_file: Path | str) -> Path:
+    return Path(str(Path(key_file).expanduser()) + ".state")
+
+
+def _verify_manifest_signature(state: dict[str, Any], key: bytes) -> None:
+    signature = state.get("integrity")
+    if (
+        not isinstance(signature, dict)
+        or signature.get("algorithm") != "hmac-sha256"
+        or not isinstance(signature.get("value"), str)
+    ):
+        raise RuntimeError("The PlanGuard protection manifest has invalid authentication metadata.")
+    expected = hmac.new(key, _canonical_state_bytes(state), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature["value"], expected):
+        raise RuntimeError(
+            "Protection manifest integrity check failed. Snapshot metadata may have been modified; restoration is disabled."
+        )
+
+
+def _fsync_directory(directory: Path) -> None:
+    if os.name != "posix":
+        return
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _read_generation_checkpoint(key_file: Path | str, key: bytes) -> dict[str, Any] | None:
+    path = _generation_checkpoint_path(key_file)
+    if path.is_symlink():
+        raise RuntimeError("The protection generation checkpoint cannot be a symbolic link.")
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise RuntimeError("The protection generation checkpoint is not a regular file.")
+    if os.name == "posix" and stat.S_IMODE(path.stat().st_mode) & 0o077:
+        raise RuntimeError("The protection generation checkpoint permissions are too broad.")
+    try:
+        checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The protection generation checkpoint is unreadable.") from exc
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("format_version") != 1
+        or type(checkpoint.get("generation")) is not int
+        or checkpoint["generation"] < 1
+        or not isinstance(checkpoint.get("manifest_sha256"), str)
+        or len(checkpoint["manifest_sha256"]) != 64
+    ):
+        raise RuntimeError("The protection generation checkpoint has an invalid format.")
+    signature = checkpoint.get("integrity")
+    if (
+        not isinstance(signature, dict)
+        or signature.get("algorithm") != "hmac-sha256"
+        or not isinstance(signature.get("value"), str)
+    ):
+        raise RuntimeError("The protection generation checkpoint authentication metadata is invalid.")
+    expected = hmac.new(key, _canonical_state_bytes(checkpoint), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature["value"], expected):
+        raise RuntimeError("The protection generation checkpoint integrity check failed.")
+    return checkpoint
+
+
+def _write_generation_checkpoint(
+    key_file: Path | str, key: bytes, generation: int, manifest_digest: str
+) -> None:
+    path = _generation_checkpoint_path(key_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise RuntimeError("The protection generation checkpoint cannot be a symbolic link.")
+    checkpoint: dict[str, Any] = {
+        "format_version": 1,
+        "generation": generation,
+        "manifest_sha256": manifest_digest,
+    }
+    checkpoint["integrity"] = {
+        "algorithm": "hmac-sha256",
+        "value": hmac.new(key, _canonical_state_bytes(checkpoint), hashlib.sha256).hexdigest(),
+    }
+    temporary_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=".protection-state-", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_name = temporary.name
+            json.dump(checkpoint, temporary, ensure_ascii=False, separators=(",", ":"))
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_name, path)
+        if os.name == "posix":
+            os.chmod(path, 0o600)
+        _fsync_directory(path.parent)
+    finally:
+        if temporary_name and os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+
+
+def _recover_pending_manifest(
+    manifest_path: Path, checkpoint: dict[str, Any], key: bytes
+) -> dict[str, Any] | None:
+    pending_path = manifest_path.with_name(".protected.pending")
+    if pending_path.is_symlink():
+        raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
+    if not pending_path.is_file():
+        return None
+    try:
+        pending_bytes = pending_path.read_bytes()
+        if hashlib.sha256(pending_bytes).hexdigest() != checkpoint["manifest_sha256"]:
+            return None
+        pending_data = json.loads(pending_bytes.decode("utf-8"))
+        if (
+            not isinstance(pending_data, dict)
+            or type(pending_data.get("format_version", 1)) is not int
+            or pending_data.get("format_version", 1) not in {1, 2}
+            or pending_data.get("generation") != checkpoint["generation"]
+            or not isinstance(pending_data.get("tasks"), dict)
+        ):
+            return None
+        _verify_manifest_signature(pending_data, key)
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        return pending_data
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RuntimeError):
+        return None
+
+
+def _get_integrity_key(
+    project: Path,
+    storage_dir: Path | str | None,
+    key_file: Path | str | None,
+    *,
+    create: bool,
+) -> bytes | None:
+    """Read/create an HMAC key outside both the selected project and snapshot store."""
+    if key_file is None:
+        return None
+
+    project_root = project.resolve()
+    storage_root = _storage_root(project_root, storage_dir).resolve()
+    raw_key_path = Path(key_file).expanduser()
+    if not raw_key_path.is_absolute():
+        raise ValueError("The protection integrity key path must be absolute.")
+
+    parent = raw_key_path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if parent.is_symlink():
+        raise RuntimeError("The protection integrity key directory cannot be a symbolic link.")
+    lexical_parent = Path(os.path.abspath(parent))
+    resolved_parent = parent.resolve()
+    if os.path.normcase(str(lexical_parent)) != os.path.normcase(str(resolved_parent)):
+        raise RuntimeError("The protection integrity key path cannot traverse a symbolic-link directory.")
+    key_path = resolved_parent / raw_key_path.name
+    if key_path.is_symlink():
+        raise RuntimeError("The protection integrity key cannot be a symbolic link.")
+
+    for forbidden_root, label in (
+        (project_root, "project folder"),
+        (storage_root, "snapshot storage"),
+    ):
+        try:
+            key_path.relative_to(forbidden_root)
+        except ValueError:
+            continue
+        raise ValueError("The protection integrity key must be outside the " + label + ".")
+
+    if key_path.exists():
+        if not key_path.is_file():
+            raise RuntimeError("The protection integrity key is not a regular file.")
+        if os.name == "posix":
+            mode = stat.S_IMODE(key_path.stat().st_mode)
+            if mode & 0o077:
+                raise RuntimeError(
+                    "The protection integrity key permissions are too broad; expected owner-only access."
+                )
+        key = key_path.read_bytes()
+        if len(key) != 32:
+            raise RuntimeError("The protection integrity key has an invalid length.")
+        return key
+
+    if not create:
+        raise RuntimeError(
+            "The protection integrity key is missing. Refusing to trust or restore signed snapshots."
+        )
+
+    key = secrets.token_bytes(32)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(key_path, flags, 0o600)
+    except FileExistsError:
+        return _get_integrity_key(project_root, storage_root, key_path, create=False)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(key)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except Exception:
+        try:
+            key_path.unlink()
+        except OSError:
+            pass
+        raise
+    if os.name == "posix":
+        os.chmod(key_path, 0o600)
+    return key
+
+
+def _manifest_untrusted_tasks(state: dict[str, Any]) -> set[str]:
+    tasks = state.get("tasks", {})
+    if not isinstance(tasks, dict):
+        raise RuntimeError("The PlanGuard protection manifest has an invalid task map.")
+    if state.get("_planguard_legacy_unsealed"):
+        return {str(task_id) for task_id in tasks}
+    value = state.get("untrusted_tasks", [])
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise RuntimeError("The PlanGuard protection manifest has an invalid untrusted-task list.")
+    untrusted = set(value)
+    if not untrusted.issubset({str(task_id) for task_id in tasks}):
+        raise RuntimeError("The PlanGuard protection manifest references unknown untrusted tasks.")
+    return untrusted
+
+
+def _manifest_baseline_replaced_tasks(state: dict[str, Any]) -> set[str]:
+    value = state.get("baseline_replaced_tasks", [])
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise RuntimeError("The PlanGuard protection manifest has an invalid baseline-replaced task list.")
+    replaced = set(value)
+    if not replaced.issubset(_manifest_untrusted_tasks(state)):
+        raise RuntimeError("The PlanGuard protection manifest marks a trusted task as baseline-replaced.")
+    return replaced
+
+
+def _safe_snapshot_root(storage_root: Path, snapshot_value: Any) -> Path:
+    if (
+        not isinstance(snapshot_value, str)
+        or not snapshot_value
+        or "\\" in snapshot_value
+        or ntpath.splitdrive(snapshot_value)[0]
+        or snapshot_value.startswith("/")
+    ):
+        raise ValueError("The saved snapshot path is invalid.")
+    relative = Path(snapshot_value)
+    if (
+        relative.is_absolute()
+        or any(part in {"", ".", ".."} for part in relative.parts)
+        or not relative.parts
+        or relative.parts[0] != "snapshots"
+    ):
+        raise ValueError("The saved snapshot path is invalid.")
+    root = storage_root
+    for part in relative.parts:
+        root = root / part
+        if root.is_symlink():
+            raise RuntimeError("The saved snapshot contains a symbolic link.")
+    try:
+        root.resolve().relative_to(storage_root.resolve())
+    except ValueError as exc:
+        raise ValueError("The saved snapshot is outside PlanGuard's protection storage.") from exc
+    return root
+
+
+def _safe_snapshot_path(snapshot_root: Path, value: Any) -> Path:
+    if not isinstance(value, (str, Path)):
+        raise ValueError("The requested backup path is invalid.")
+    raw = value.as_posix() if isinstance(value, Path) else value
+    if (
+        not raw
+        or "\\" in raw
+        or raw.startswith("/")
+        or ntpath.splitdrive(raw)[0]
+    ):
+        raise ValueError("The requested backup path is invalid.")
+    relative = Path(raw)
+    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+        raise ValueError("The requested backup path is invalid.")
+    candidate = snapshot_root
+    for part in relative.parts:
+        candidate = candidate / part
+        if candidate.is_symlink():
+            raise RuntimeError("The saved snapshot contains a symbolic link: " + raw)
+    try:
+        candidate.resolve().relative_to(snapshot_root.resolve())
+    except ValueError as exc:
+        raise ValueError("The requested backup path is outside the saved snapshot.") from exc
+    return candidate
+
+
+def _load_state(
+    project: Path,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+) -> dict[str, Any]:
     path = _state_path(project, storage_dir)
     if path.parent.is_symlink() or path.is_symlink():
         raise RuntimeError("PlanGuard's protection storage cannot contain symbolic links.")
     if not path.is_file():
-        return {"tasks": {}}
+        if integrity_key_file is not None:
+            checkpoint_path = _generation_checkpoint_path(integrity_key_file)
+            if checkpoint_path.is_symlink():
+                raise RuntimeError("The protection generation checkpoint cannot be a symbolic link.")
+            if checkpoint_path.exists():
+                key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+                checkpoint = _read_generation_checkpoint(integrity_key_file, key)
+                recovered = _recover_pending_manifest(path, checkpoint, key) if checkpoint else None
+                if recovered is None:
+                    raise RuntimeError(
+                        "The authenticated protection manifest is missing while its generation checkpoint still exists."
+                    )
+            else:
+                try:
+                    _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+                except RuntimeError as exc:
+                    if "integrity key is missing" in str(exc):
+                        return {"tasks": {}}
+                    raise
+                # A key without either a manifest or a generation checkpoint is an
+                # interrupted first write. No authenticated snapshot was committed.
+                Path(integrity_key_file).unlink(missing_ok=True)
+                return {"tasks": {}}
+        else:
+            return {"tasks": {}}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        manifest_bytes = path.read_bytes()
+        data = json.loads(manifest_bytes.decode("utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError("The PlanGuard protection manifest is unreadable.") from exc
     if not isinstance(data, dict) or not isinstance(data.get("tasks", {}), dict):
         raise RuntimeError("The PlanGuard protection manifest has an invalid format.")
     data.setdefault("tasks", {})
+    format_version = data.get("format_version", 1)
+    if type(format_version) is not int or format_version not in {1, 2}:
+        raise RuntimeError(
+            "The PlanGuard protection manifest uses an unsupported format version."
+        )
+
+    signature = data.get("integrity")
+    if signature is None:
+        if integrity_key_file is not None:
+            try:
+                _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+            except RuntimeError as exc:
+                if "integrity key is missing" not in str(exc):
+                    raise
+            else:
+                raise RuntimeError(
+                    "Protection manifest authentication metadata is missing while its integrity key exists."
+                )
+            if _generation_checkpoint_path(integrity_key_file).exists():
+                raise RuntimeError(
+                    "The protection generation checkpoint exists but the manifest authentication metadata is missing."
+                )
+            # Existing pre-authentication manifests are accepted only when no
+            # key has ever been established for this project. They remain untrusted.
+            data["_planguard_legacy_unsealed"] = True
+            data["untrusted_tasks"] = sorted(str(task_id) for task_id in data["tasks"])
+        return data
+
+    if integrity_key_file is None:
+        raise RuntimeError(
+            "This protection manifest is authenticated, but its verification key was not supplied."
+        )
+    key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+    _verify_manifest_signature(data, key)
+
+    checkpoint = _read_generation_checkpoint(integrity_key_file, key)
+    if checkpoint is None:
+        raise RuntimeError(
+            "The authenticated protection generation checkpoint is missing. Refusing to accept a potentially replayed manifest."
+        )
+
+    pending_path = path.with_name(".protected.pending")
+    current_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    if current_digest != checkpoint["manifest_sha256"]:
+        recovered = _recover_pending_manifest(path, checkpoint, key)
+        if recovered is None:
+            raise RuntimeError(
+                "The authenticated protection manifest does not match its generation checkpoint. A rollback or snapshot-store modification was detected."
+            )
+        data = recovered
+    else:
+        if data.get("generation") != checkpoint["generation"]:
+            raise RuntimeError(
+                "The authenticated protection manifest generation does not match its checkpoint."
+            )
+        if pending_path.is_symlink():
+            raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
+        if pending_path.exists():
+            pending_path.unlink()
+
+    _manifest_untrusted_tasks(data)
     return data
 
 
-def _write_state(project: Path, state: dict[str, Any], storage_dir: Path | str | None = None) -> None:
+def _write_state(
+    project: Path,
+    state: dict[str, Any],
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+    seal_task_ids: set[str] | None = None,
+) -> None:
     path = _state_path(project, storage_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.parent.is_symlink() or path.is_symlink():
         raise RuntimeError("PlanGuard's protection storage cannot contain symbolic links.")
+
+    state_to_write = {
+        key: value for key, value in state.items()
+        if key != "_planguard_legacy_unsealed"
+    }
+    if not isinstance(state_to_write.get("tasks"), dict):
+        raise RuntimeError("The PlanGuard protection manifest has an invalid task map.")
+
+    if integrity_key_file is not None:
+        key = _get_integrity_key(project, storage_dir, integrity_key_file, create=True)
+        checkpoint = _read_generation_checkpoint(integrity_key_file, key)
+        if state.get("integrity") is not None and checkpoint is None:
+            raise RuntimeError(
+                "Cannot update an authenticated protection manifest without its generation checkpoint."
+            )
+        if state.get("integrity") is None and checkpoint is not None:
+            raise RuntimeError(
+                "Cannot replace a missing or unauthenticated manifest while its generation checkpoint exists."
+            )
+        generation = (checkpoint["generation"] if checkpoint else 0) + 1
+        requested_seals = {str(item) for item in (seal_task_ids or set())}
+        task_ids = {str(task_id) for task_id in state_to_write["tasks"]}
+        if not requested_seals.issubset(task_ids):
+            raise RuntimeError("Cannot authenticate a task absent from the protection manifest.")
+
+        if state.get("_planguard_legacy_unsealed"):
+            untrusted = set(task_ids)
+        else:
+            untrusted = _manifest_untrusted_tasks(state)
+        baseline_replaced = _manifest_baseline_replaced_tasks(state)
+        untrusted.difference_update(requested_seals)
+        baseline_replaced.difference_update(requested_seals)
+        state_to_write["format_version"] = 2
+        state_to_write["generation"] = generation
+        state_to_write["untrusted_tasks"] = sorted(untrusted.intersection(task_ids))
+        state_to_write["baseline_replaced_tasks"] = sorted(
+            baseline_replaced.intersection(untrusted).intersection(task_ids)
+        )
+        state_to_write.pop("integrity", None)
+        signature = hmac.new(
+            key, _canonical_state_bytes(state_to_write), hashlib.sha256
+        ).hexdigest()
+        state_to_write["integrity"] = {
+            "algorithm": "hmac-sha256",
+            "value": signature,
+        }
+    elif "integrity" in state_to_write:
+        raise RuntimeError(
+            "Cannot update an authenticated protection manifest without its verification key."
+        )
+
     temporary_name = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent,
-            prefix=".protected-", suffix=".tmp", delete=False
-        ) as temporary:
-            temporary_name = temporary.name
-            json.dump(state, temporary, ensure_ascii=False, indent=2)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        os.replace(temporary_name, path)
+        if integrity_key_file is not None:
+            pending_path = path.with_name(".protected.pending")
+            if pending_path.is_symlink():
+                raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
+            manifest_bytes = json.dumps(
+                state_to_write, ensure_ascii=False, indent=2
+            ).encode("utf-8")
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=path.parent,
+                prefix=".protected-pending-", suffix=".tmp", delete=False
+            ) as temporary:
+                temporary_name = temporary.name
+                temporary.write(manifest_bytes)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary_name, pending_path)
+            temporary_name = None
+            _write_generation_checkpoint(
+                integrity_key_file, key, generation,
+                hashlib.sha256(manifest_bytes).hexdigest(),
+            )
+            os.replace(pending_path, path)
+            _fsync_directory(path.parent)
+        else:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=".protected-", suffix=".tmp", delete=False
+            ) as temporary:
+                temporary_name = temporary.name
+                json.dump(state_to_write, temporary, ensure_ascii=False, indent=2)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary_name, path)
+            _fsync_directory(path.parent)
     finally:
         if temporary_name and os.path.exists(temporary_name):
             os.unlink(temporary_name)
@@ -158,7 +634,11 @@ def _walk_directory(root: Path, project: Path):
             yield file_path, "symlink" if file_path.is_symlink() else "file"
 
 
-def create_task_snapshot(project: Path, task: dict[str, Any], storage_dir: Path | str | None = None) -> dict[str, Any] | None:
+def create_task_snapshot(
+    project: Path, task: dict[str, Any],
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+) -> dict[str, Any] | None:
     """Snapshot all declared files/folders for a task before marking it completed."""
     project = project.resolve()
     declared = list(dict.fromkeys(task.get("files") or []))
@@ -213,106 +693,161 @@ def create_task_snapshot(project: Path, task: dict[str, Any], storage_dir: Path 
                 entry["backup"] = (Path("files") / Path(backup_rel)).as_posix()
             entries[rel] = entry
 
-    state = _load_state(project, storage_dir)
+    state = _load_state(project, storage_dir, integrity_key_file)
     state["tasks"][str(task["id"])] = {
         "title": str(task.get("title") or ""),
         "paths": declared,
         "snapshot": snapshot_rel,
         "entries": [entries[key] for key in sorted(entries)],
     }
-    _write_state(project, state, storage_dir)
+    _write_state(
+        project, state, storage_dir, integrity_key_file,
+        seal_task_ids={str(task["id"])} if integrity_key_file is not None else None,
+    )
     return state["tasks"][str(task["id"])]
 
 
 def ensure_task_snapshots(
     project: Path, tasks: list[dict[str, Any]],
-    storage_dir: Path | str | None = None
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Create or refresh missing snapshots for tasks already marked complete in PLAN.txt."""
-    state = _load_state(project, storage_dir)
+    """Check completed tasks for a trusted baseline without silently creating one."""
+    state = _load_state(project, storage_dir, integrity_key_file)
     saved_tasks = state.get("tasks", {})
     done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
-    stale_ids = [task_id for task_id in saved_tasks if task_id not in done_ids]
-    for task_id in stale_ids:
-        saved_tasks.pop(task_id, None)
+    stale_ids = [str(task_id) for task_id in saved_tasks if str(task_id) not in done_ids]
     if stale_ids:
-        _write_state(project, state, storage_dir)
+        if not state.get("_planguard_legacy_unsealed"):
+            untrusted_before = _manifest_untrusted_tasks(state)
+            baseline_replaced_before = _manifest_baseline_replaced_tasks(state)
+            state["untrusted_tasks"] = sorted(untrusted_before.difference(stale_ids))
+            state["baseline_replaced_tasks"] = sorted(
+                baseline_replaced_before.difference(stale_ids)
+            )
+        for task_id in stale_ids:
+            saved_tasks.pop(task_id, None)
+        _write_state(project, state, storage_dir, integrity_key_file)
 
+    untrusted_tasks = _manifest_untrusted_tasks(state)
+    baseline_replaced_tasks = _manifest_baseline_replaced_tasks(state)
     issues: list[dict[str, Any]] = []
+    state_changed = False
 
     for task in tasks:
         if not task.get("done"):
             continue
         task_id = str(task.get("id", ""))
         declared = list(dict.fromkeys(task.get("files") or []))
-        if not declared:
+        if not declared or task_id in untrusted_tasks:
             continue
 
         current = saved_tasks.get(task_id)
         title = str(task.get("title") or "")
-        if current and current.get("title") == title and current.get("paths") == declared:
+        if current is None:
+            missing = []
+            for value in declared:
+                try:
+                    target, relative = _inside_project(project.resolve(), value)
+                except ValueError:
+                    missing.append(str(value))
+                    continue
+                if not target.exists() or target.is_symlink():
+                    missing.append(relative)
+            if missing:
+                issues.append({
+                    "level": "warning",
+                    "code": "completed_task_snapshot_missing",
+                    "message": "",
+                    "file": missing[0],
+                    "missing_paths": missing,
+                    "task_id": task_id,
+                    "task_title": title,
+                    "restore_available": False,
+                    "kind": "file",
+                })
+            else:
+                issues.append({
+                    "level": "warning",
+                    "code": "protection_baseline_missing",
+                    "message": "",
+                    "file": declared[0],
+                    "missing_paths": [],
+                    "task_id": task_id,
+                    "task_title": title,
+                    "restore_available": False,
+                    "kind": "manifest",
+                })
             continue
 
-        missing = []
-        for value in declared:
-            try:
-                target, relative = _inside_project(project.resolve(), value)
-            except ValueError:
-                missing.append(str(value))
-                continue
-            if not target.exists() or target.is_symlink():
-                missing.append(relative)
-
-        if missing:
-            issues.append({
-                "level": "warning",
-                "code": "completed_task_snapshot_missing",
-                "message": "",
-                "file": missing[0],
-                "missing_paths": missing,
-                "task_id": task_id,
-                "task_title": title,
-                "restore_available": False,
-                "kind": "file",
-            })
+        if (
+            isinstance(current, dict)
+            and current.get("title") == title
+            and current.get("paths") == declared
+        ):
             continue
 
-        try:
-            create_task_snapshot(project, task, storage_dir=storage_dir)
-            saved_tasks = _load_state(project, storage_dir).get("tasks", {})
-        except (OSError, ValueError) as exc:
-            issues.append({
-                "level": "warning",
-                "code": "completed_task_snapshot_missing",
-                "message": str(exc),
-                "file": "",
-                "missing_paths": [],
-                "task_id": task_id,
-                "task_title": title,
-                "restore_available": False,
-                "kind": "file",
-            })
+        # A changed completed-task definition must never silently turn the
+        # current workspace into a newly trusted baseline. Keep the old
+        # snapshot for forensics, mark this task untrusted, and require an
+        # explicit reopen -> complete action to establish a new baseline.
+        untrusted_tasks.add(task_id)
+        baseline_replaced_tasks.add(task_id)
+        state_changed = True
+
+    if state_changed:
+        state["untrusted_tasks"] = sorted(untrusted_tasks)
+        state["baseline_replaced_tasks"] = sorted(baseline_replaced_tasks)
+        _write_state(project, state, storage_dir, integrity_key_file)
 
     return issues
 
 
 def remove_task_protection(
-    project: Path, task_id: str, storage_dir: Path | str | None = None
+    project: Path, task_id: str, storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
 ) -> None:
     """Stop monitoring a task that was reopened; keep old snapshot files as history."""
-    state = _load_state(project, storage_dir)
-    state.get("tasks", {}).pop(str(task_id), None)
-    _write_state(project, state, storage_dir)
+    state = _load_state(project, storage_dir, integrity_key_file)
+    task_key = str(task_id)
+    if not state.get("_planguard_legacy_unsealed"):
+        untrusted_before = _manifest_untrusted_tasks(state)
+        baseline_replaced_before = _manifest_baseline_replaced_tasks(state)
+        state["untrusted_tasks"] = sorted(untrusted_before.difference({task_key}))
+        state["baseline_replaced_tasks"] = sorted(
+            baseline_replaced_before.difference({task_key})
+        )
+    state.get("tasks", {}).pop(task_key, None)
+    _write_state(project, state, storage_dir, integrity_key_file)
 
 
 def validate_protected_paths(
-    project: Path, tasks: list[dict[str, Any]], storage_dir: Path | str | None = None
+    project: Path, tasks: list[dict[str, Any]], storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     """Report missing, modified, or newly added paths under completed task snapshots."""
     project = project.resolve()
-    state = _load_state(project, storage_dir)
+    state = _load_state(project, storage_dir, integrity_key_file)
     done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
     issues: list[dict[str, Any]] = []
+    untrusted_tasks = _manifest_untrusted_tasks(state)
+    baseline_replaced_tasks = _manifest_baseline_replaced_tasks(state)
+    for untrusted_task_id in sorted(untrusted_tasks):
+        record = state.get("tasks", {}).get(untrusted_task_id, {})
+        issues.append({
+            "level": "warning",
+            "code": (
+                "protection_baseline_replaced"
+                if untrusted_task_id in baseline_replaced_tasks
+                else "protection_manifest_untrusted"
+            ),
+            "message": "",
+            "file": "",
+            "task_id": untrusted_task_id,
+            "task_title": record.get("title", "") if isinstance(record, dict) else "",
+            "restore_available": False,
+            "kind": "manifest",
+        })
 
     reported_parent_symlinks: set[str] = set()
     for task_id, record in state.get("tasks", {}).items():
@@ -462,20 +997,96 @@ def validate_protected_paths(
                         "restore_available": False, "kind": "file",
                     })
 
+    if integrity_key_file is not None:
+        trusted_task_ids = {
+            str(task_id) for task_id in state.get("tasks", {})
+            if str(task_id) not in untrusted_tasks
+        }
+        storage_root = _storage_root(project, storage_dir)
+        for trusted_task_id in sorted(trusted_task_ids):
+            record = state["tasks"].get(trusted_task_id)
+            if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
+                continue
+            try:
+                snapshot_root = _safe_snapshot_root(storage_root, record.get("snapshot"))
+                if not snapshot_root.is_dir():
+                    raise FileNotFoundError("The snapshot directory is missing.")
+            except (OSError, ValueError, RuntimeError):
+                issues.append({
+                    "level": "error", "code": "protection_snapshot_store_invalid",
+                    "file": "", "task_id": trusted_task_id,
+                    "task_title": record.get("title", "") if isinstance(record, dict) else "",
+                    "restore_available": False, "kind": "manifest",
+                })
+                continue
+
+            for entry in record.get("entries", []):
+                if not isinstance(entry, dict) or entry.get("kind") not in {"file", "directory"}:
+                    continue
+                relative = str(entry.get("path") or "")
+                expected_backup = (Path("files") / Path(relative)).as_posix()
+                if entry.get("kind") == "directory":
+                    try:
+                        backup_directory = _safe_snapshot_path(snapshot_root, expected_backup)
+                        directory_valid = backup_directory.is_dir() and not backup_directory.is_symlink()
+                    except (OSError, ValueError, RuntimeError):
+                        directory_valid = False
+                    if not directory_valid:
+                        issues.append({
+                            "level": "error", "code": "protection_backup_directory_missing",
+                            "file": relative, "task_id": trusted_task_id,
+                            "task_title": record.get("title", ""),
+                            "restore_available": False, "kind": "directory",
+                        })
+                    continue
+                if entry.get("backup") != expected_backup:
+                    issues.append({
+                        "level": "error", "code": "protection_backup_path_invalid",
+                        "file": relative, "task_id": trusted_task_id,
+                        "task_title": record.get("title", ""),
+                        "restore_available": False, "kind": "file",
+                    })
+                    continue
+                try:
+                    backup = _safe_snapshot_path(snapshot_root, entry.get("backup"))
+                    backup_valid = (
+                        backup.is_file()
+                        and not backup.is_symlink()
+                        and _sha256(backup) == entry.get("sha256")
+                    )
+                except (OSError, ValueError, RuntimeError):
+                    backup_valid = False
+                if not backup_valid:
+                    issues.append({
+                        "level": "error", "code": "protection_backup_modified",
+                        "file": relative, "task_id": trusted_task_id,
+                        "task_title": record.get("title", ""),
+                        "restore_available": False, "kind": "file",
+                    })
+
+    for issue in issues:
+        if str(issue.get("task_id", "")) in untrusted_tasks:
+            issue["restore_available"] = False
+
     return issues
 
 
 def restore_protected_path(
     project: Path, task_id: str, relative_path: str,
-    storage_dir: Path | str | None = None
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
 ) -> str:
     """Restore one previously snapshotted file or folder without deleting other content."""
     project = project.resolve()
     storage_root = _storage_root(project, storage_dir)
-    state = _load_state(project, storage_dir)
+    state = _load_state(project, storage_dir, integrity_key_file)
     record = state.get("tasks", {}).get(str(task_id))
     if not record:
         raise FileNotFoundError("No protection snapshot exists for task " + str(task_id))
+    if str(task_id) in _manifest_untrusted_tasks(state):
+        raise RuntimeError(
+            "This legacy snapshot is not authenticated. Re-complete the task to create a trusted snapshot before restoring it."
+        )
     if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
         raise RuntimeError("The protection manifest contains an invalid task snapshot.")
 

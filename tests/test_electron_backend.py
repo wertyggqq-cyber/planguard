@@ -293,3 +293,89 @@ def test_load_project_reports_required_path_readiness(tmp_path):
     assert task["paths_present"] is False
     assert task["missing_paths"] == ["assets/"]
     assert task["paths_required"] == 2
+
+
+
+def test_desktop_protection_snapshots_live_outside_the_project(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] Create app [files: src/app.py]\n", encoding="utf-8")
+    source = project / "src" / "app.py"
+    source.parent.mkdir()
+    source.write_text("original", encoding="utf-8")
+    protection_dir = tmp_path / "user-data" / "protection" / "project-key"
+
+    electron_backend.dispatch(
+        "set_task_status",
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "task_id": "1.1",
+            "done": True,
+            "protection_dir": str(protection_dir),
+        },
+    )
+
+    assert (protection_dir / "protected.json").is_file()
+    assert not (project / ".planguard").exists()
+
+    source.write_text("changed", encoding="utf-8")
+    result = electron_backend.dispatch(
+        "validate_project",
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "mode": "nogit",
+            "protection_dir": str(protection_dir),
+        },
+    )
+    issue = next(item for item in result["issues"] if item["code"] == "protected_file_modified")
+    assert issue["file"] == "src/app.py"
+
+    electron_backend.dispatch(
+        "restore_protected_path",
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "task_id": "1.1",
+            "path": "src/app.py",
+            "protection_dir": str(protection_dir),
+        },
+    )
+    assert source.read_text(encoding="utf-8") == "original"
+
+
+def test_backend_rejects_protection_storage_inside_project(tmp_path):
+    import pytest
+
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] Create app [files: app.py]\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("print('ready')", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="outside the selected project"):
+        electron_backend.dispatch(
+            "set_task_status",
+            {
+                "project_dir": str(tmp_path),
+                "plan_file": str(plan),
+                "task_id": "1.1",
+                "done": True,
+                "protection_dir": str(tmp_path / "snapshots"),
+            },
+        )
+
+
+def test_no_git_scan_reports_build_and_dist_directories(tmp_path):
+    from planguard.cli import get_local_entries
+
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] Build assets [files: build/, dist/]\n", encoding="utf-8")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "build" / "large-output.bin").write_bytes(b"output")
+
+    entries = get_local_entries(tmp_path, plan)
+    directories = {item["path"] for item in entries if item["kind"] == "directory"}
+    assert {"build", "dist"} <= directories
+    assert "build/large-output.bin" not in {item["path"] for item in entries}

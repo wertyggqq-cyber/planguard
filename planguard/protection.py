@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -38,12 +39,34 @@ def _inside_project(project: Path, value: str) -> tuple[Path, str]:
     return target, relative
 
 
-def _state_path(project: Path) -> Path:
-    return project / STATE_DIR / STATE_FILE
+def _storage_root(project: Path, storage_dir: Path | str | None = None) -> Path:
+    """Resolve snapshot storage; desktop callers pass an app-data directory outside the project."""
+    project = project.resolve()
+    if storage_dir is None:
+        root = project / STATE_DIR
+        if root.is_symlink():
+            raise RuntimeError("PlanGuard's project-local protection directory cannot be a symbolic link.")
+        return root
+
+    raw_root = Path(storage_dir).expanduser()
+    if raw_root.is_symlink():
+        raise RuntimeError("The external protection directory cannot be a symbolic link.")
+    root = raw_root.resolve()
+    try:
+        root.relative_to(project)
+    except ValueError:
+        return root
+    raise ValueError("Protection snapshots must be stored outside the selected project folder.")
 
 
-def _load_state(project: Path) -> dict[str, Any]:
-    path = _state_path(project)
+def _state_path(project: Path, storage_dir: Path | str | None = None) -> Path:
+    return _storage_root(project, storage_dir) / STATE_FILE
+
+
+def _load_state(project: Path, storage_dir: Path | str | None = None) -> dict[str, Any]:
+    path = _state_path(project, storage_dir)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise RuntimeError("PlanGuard's protection storage cannot contain symbolic links.")
     if not path.is_file():
         return {"tasks": {}}
     try:
@@ -56,12 +79,25 @@ def _load_state(project: Path) -> dict[str, Any]:
     return data
 
 
-def _write_state(project: Path, state: dict[str, Any]) -> None:
-    path = _state_path(project)
+def _write_state(project: Path, state: dict[str, Any], storage_dir: Path | str | None = None) -> None:
+    path = _state_path(project, storage_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise RuntimeError("PlanGuard's protection storage cannot contain symbolic links.")
+    temporary_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=".protected-", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_name = temporary.name
+            json.dump(state, temporary, ensure_ascii=False, indent=2)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_name, path)
+    finally:
+        if temporary_name and os.path.exists(temporary_name):
+            os.unlink(temporary_name)
 
 
 def _sha256(path: Path) -> str:
@@ -88,7 +124,7 @@ def _walk_directory(root: Path, project: Path):
                 yield file_path, "file"
 
 
-def create_task_snapshot(project: Path, task: dict[str, Any]) -> dict[str, Any] | None:
+def create_task_snapshot(project: Path, task: dict[str, Any], storage_dir: Path | str | None = None) -> dict[str, Any] | None:
     """Snapshot all declared files/folders for a task before marking it completed."""
     project = project.resolve()
     declared = list(dict.fromkeys(task.get("files") or []))
@@ -113,8 +149,9 @@ def create_task_snapshot(project: Path, task: dict[str, Any]) -> dict[str, Any] 
 
     snapshot_id = uuid.uuid4().hex[:12]
     safe_task_id = "".join(ch if ch.isalnum() else "_" for ch in str(task.get("id", "task")))
-    snapshot_rel = f"{STATE_DIR}/protected/{safe_task_id}/{snapshot_id}"
-    snapshot_root = project / snapshot_rel
+    storage_root = _storage_root(project, storage_dir)
+    snapshot_rel = f"snapshots/{safe_task_id}/{snapshot_id}"
+    snapshot_root = storage_root / snapshot_rel
     data_root = snapshot_root / "files"
     entries: dict[str, dict[str, str]] = {}
 
@@ -136,27 +173,31 @@ def create_task_snapshot(project: Path, task: dict[str, Any]) -> dict[str, Any] 
                 entry["backup"] = (Path("files") / Path(backup_rel)).as_posix()
             entries[rel] = entry
 
-    state = _load_state(project)
+    state = _load_state(project, storage_dir)
     state["tasks"][str(task["id"])] = {
         "title": str(task.get("title") or ""),
         "snapshot": snapshot_rel,
         "entries": [entries[key] for key in sorted(entries)],
     }
-    _write_state(project, state)
+    _write_state(project, state, storage_dir)
     return state["tasks"][str(task["id"])]
 
 
-def remove_task_protection(project: Path, task_id: str) -> None:
+def remove_task_protection(
+    project: Path, task_id: str, storage_dir: Path | str | None = None
+) -> None:
     """Stop monitoring a task that was reopened; keep old snapshot files as history."""
-    state = _load_state(project)
+    state = _load_state(project, storage_dir)
     state.get("tasks", {}).pop(str(task_id), None)
-    _write_state(project, state)
+    _write_state(project, state, storage_dir)
 
 
-def validate_protected_paths(project: Path, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def validate_protected_paths(
+    project: Path, tasks: list[dict[str, Any]], storage_dir: Path | str | None = None
+) -> list[dict[str, Any]]:
     """Report missing, modified, or newly added paths under completed task snapshots."""
     project = project.resolve()
-    state = _load_state(project)
+    state = _load_state(project, storage_dir)
     done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
     issues: list[dict[str, Any]] = []
 
@@ -240,10 +281,14 @@ def validate_protected_paths(project: Path, tasks: list[dict[str, Any]]) -> list
     return issues
 
 
-def restore_protected_path(project: Path, task_id: str, relative_path: str) -> str:
+def restore_protected_path(
+    project: Path, task_id: str, relative_path: str,
+    storage_dir: Path | str | None = None
+) -> str:
     """Restore one previously snapshotted file or folder without deleting other content."""
     project = project.resolve()
-    state = _load_state(project)
+    storage_root = _storage_root(project, storage_dir)
+    state = _load_state(project, storage_dir)
     record = state.get("tasks", {}).get(str(task_id))
     if not record:
         raise FileNotFoundError("No protection snapshot exists for task " + str(task_id))
@@ -253,8 +298,8 @@ def restore_protected_path(project: Path, task_id: str, relative_path: str) -> s
     if not entry or not entry.get("backup") and entry.get("kind") != "directory":
         raise FileNotFoundError("The requested path is not present in the saved snapshot: " + relative)
 
-    protection_root = (project / STATE_DIR / "protected").resolve()
-    snapshot_root = (project / Path(record["snapshot"])).resolve()
+    protection_root = storage_root.resolve()
+    snapshot_root = (storage_root / Path(record["snapshot"])).resolve()
     try:
         snapshot_root.relative_to(protection_root)
     except ValueError as exc:

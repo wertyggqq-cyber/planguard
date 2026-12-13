@@ -198,6 +198,61 @@ def _manifest_untrusted_tasks(state: dict[str, Any]) -> set[str]:
     return untrusted
 
 
+def _safe_snapshot_root(storage_root: Path, snapshot_value: Any) -> Path:
+    if (
+        not isinstance(snapshot_value, str)
+        or not snapshot_value
+        or "\\" in snapshot_value
+        or ntpath.splitdrive(snapshot_value)[0]
+        or snapshot_value.startswith("/")
+    ):
+        raise ValueError("The saved snapshot path is invalid.")
+    relative = Path(snapshot_value)
+    if (
+        relative.is_absolute()
+        or any(part in {"", ".", ".."} for part in relative.parts)
+        or not relative.parts
+        or relative.parts[0] != "snapshots"
+    ):
+        raise ValueError("The saved snapshot path is invalid.")
+    root = storage_root
+    for part in relative.parts:
+        root = root / part
+        if root.is_symlink():
+            raise RuntimeError("The saved snapshot contains a symbolic link.")
+    try:
+        root.resolve().relative_to(storage_root.resolve())
+    except ValueError as exc:
+        raise ValueError("The saved snapshot is outside PlanGuard's protection storage.") from exc
+    return root
+
+
+def _safe_snapshot_path(snapshot_root: Path, value: Any) -> Path:
+    if not isinstance(value, (str, Path)):
+        raise ValueError("The requested backup path is invalid.")
+    raw = value.as_posix() if isinstance(value, Path) else value
+    if (
+        not raw
+        or "\\" in raw
+        or raw.startswith("/")
+        or ntpath.splitdrive(raw)[0]
+    ):
+        raise ValueError("The requested backup path is invalid.")
+    relative = Path(raw)
+    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+        raise ValueError("The requested backup path is invalid.")
+    candidate = snapshot_root
+    for part in relative.parts:
+        candidate = candidate / part
+        if candidate.is_symlink():
+            raise RuntimeError("The saved snapshot contains a symbolic link: " + raw)
+    try:
+        candidate.resolve().relative_to(snapshot_root.resolve())
+    except ValueError as exc:
+        raise ValueError("The requested backup path is outside the saved snapshot.") from exc
+    return candidate
+
+
 def _load_state(
     project: Path,
     storage_dir: Path | str | None = None,
@@ -664,6 +719,55 @@ def validate_protected_paths(
                     issues.append({
                         "level": "warning", "code": "protected_file_added",
                         "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
+                        "restore_available": False, "kind": "file",
+                    })
+
+    if integrity_key_file is not None:
+        trusted_task_ids = {
+            str(task_id) for task_id in state.get("tasks", {})
+            if str(task_id) not in untrusted_tasks
+        }
+        storage_root = _storage_root(project, storage_dir)
+        for trusted_task_id in sorted(trusted_task_ids):
+            record = state["tasks"][trusted_task_id]
+            try:
+                snapshot_root = _safe_snapshot_root(storage_root, record.get("snapshot"))
+            except (OSError, ValueError, RuntimeError):
+                issues.append({
+                    "level": "error", "code": "protection_snapshot_store_invalid",
+                    "file": "", "task_id": trusted_task_id,
+                    "task_title": record.get("title", "") if isinstance(record, dict) else "",
+                    "restore_available": False, "kind": "manifest",
+                })
+                continue
+
+            for entry in record.get("entries", []):
+                if not isinstance(entry, dict) or entry.get("kind") != "file":
+                    continue
+                relative = str(entry.get("path") or "")
+                expected_backup = (Path("files") / Path(relative)).as_posix()
+                if entry.get("backup") != expected_backup:
+                    issues.append({
+                        "level": "error", "code": "protection_backup_path_invalid",
+                        "file": relative, "task_id": trusted_task_id,
+                        "task_title": record.get("title", ""),
+                        "restore_available": False, "kind": "file",
+                    })
+                    continue
+                try:
+                    backup = _safe_snapshot_path(snapshot_root, entry.get("backup"))
+                    backup_valid = (
+                        backup.is_file()
+                        and not backup.is_symlink()
+                        and _sha256(backup) == entry.get("sha256")
+                    )
+                except (OSError, ValueError, RuntimeError):
+                    backup_valid = False
+                if not backup_valid:
+                    issues.append({
+                        "level": "error", "code": "protection_backup_modified",
+                        "file": relative, "task_id": trusted_task_id,
+                        "task_title": record.get("title", ""),
                         "restore_available": False, "kind": "file",
                     })
 

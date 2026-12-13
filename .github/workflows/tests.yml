@@ -80,3 +80,13 @@ jobs:
       - name: Verify the bundled backend is inside the app
         working-directory: desktop
         run: npm run verify:package
+
+  ci-ok:
+    name: ci-ok
+    needs:
+      - python-test
+      - desktop-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: All required checks passed
+        run: echo "python-test and desktop-build succeeded"

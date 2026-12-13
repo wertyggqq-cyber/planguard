@@ -23,21 +23,33 @@ IGNORED_DIRS = {".git", ".planguard", "node_modules", "__pycache__", ".venv", "v
 
 
 def _inside_project(project: Path, value: str) -> tuple[Path, str]:
+    """Return a lexical project path and reject traversal through symlinked parents."""
     raw = str(value or "").strip().replace("\\", "/")
     if not raw:
         raise ValueError("A protected path cannot be empty.")
+    project_root = project.resolve()
     candidate = Path(raw).expanduser()
-    unresolved = candidate if candidate.is_absolute() else project / candidate
-    if unresolved.is_symlink():
-        raise ValueError("Symbolic links cannot be protected or restored: " + str(value))
-    target = unresolved.resolve()
+    unresolved = candidate if candidate.is_absolute() else project_root / candidate
+    lexical = Path(os.path.abspath(unresolved))
     try:
-        relative = target.relative_to(project.resolve()).as_posix()
+        relative_path = lexical.relative_to(project_root)
     except ValueError as exc:
         raise ValueError("Protected paths must stay inside the selected project folder.") from exc
-    if relative in {"", "."} or relative.split("/")[0] == STATE_DIR:
+
+    relative = relative_path.as_posix()
+    if relative in {"", "."} or relative_path.parts[0] == STATE_DIR:
         raise ValueError("The project root and PlanGuard's own data cannot be protected as task paths.")
-    return target, relative
+
+    # A final symlink is returned to the caller so validation can report it and
+    # restoration can safely unlink it. A symlink in any parent component is
+    # rejected because traversing it could redirect a write outside the project.
+    current = project_root
+    for part in relative_path.parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            link_relative = current.relative_to(project_root).as_posix()
+            raise ValueError("Protected paths cannot traverse a symbolic-link parent: " + link_relative)
+    return lexical, relative
 
 
 def _storage_root(project: Path, storage_dir: Path | str | None = None) -> Path:
@@ -110,19 +122,24 @@ def _sha256(path: Path) -> str:
 
 
 def _walk_directory(root: Path, project: Path):
+    """Walk without following symlinks, but yield them so protection can flag them."""
     for current, directories, filenames in os.walk(root, followlinks=False):
         current_path = Path(current)
-        directories[:] = [
-            name for name in sorted(directories)
-            if name not in IGNORED_DIRS and not (current_path / name).is_symlink()
-        ]
-        for name in directories:
+        traversable = []
+        for name in sorted(directories):
+            if name in IGNORED_DIRS:
+                continue
             directory = current_path / name
-            yield directory, "directory"
+            if directory.is_symlink():
+                yield directory, "symlink"
+            else:
+                traversable.append(name)
+                yield directory, "directory"
+        directories[:] = traversable
+
         for name in sorted(filenames):
             file_path = current_path / name
-            if not file_path.is_symlink():
-                yield file_path, "file"
+            yield file_path, "symlink" if file_path.is_symlink() else "file"
 
 
 def create_task_snapshot(project: Path, task: dict[str, Any], storage_dir: Path | str | None = None) -> dict[str, Any] | None:
@@ -162,6 +179,8 @@ def create_task_snapshot(project: Path, task: dict[str, Any], storage_dir: Path 
             candidates.extend(_walk_directory(target, project))
         for source, kind in candidates:
             rel = source.relative_to(project).as_posix()
+            if kind == "symlink":
+                raise ValueError("Symbolic links cannot be protected: " + rel)
             entry = {"path": rel, "kind": kind}
             if kind == "directory":
                 (data_root / Path(rel)).mkdir(parents=True, exist_ok=True)
@@ -275,6 +294,7 @@ def validate_protected_paths(
     done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
     issues: list[dict[str, Any]] = []
 
+    reported_parent_symlinks: set[str] = set()
     for task_id, record in state.get("tasks", {}).items():
         if task_id not in done_ids:
             continue
@@ -284,8 +304,28 @@ def validate_protected_paths(
 
         for entry in entries:
             relative = entry["path"]
-            target, _ = _inside_project(project, relative)
             kind = entry.get("kind")
+            try:
+                target, _ = _inside_project(project, relative)
+            except ValueError as exc:
+                message = str(exc)
+                marker = message.rsplit(": ", 1)[-1]
+                if "symbolic-link parent" in message and marker not in reported_parent_symlinks:
+                    reported_parent_symlinks.add(marker)
+                    issues.append({
+                        "level": "error", "code": "protected_parent_symlink",
+                        "file": marker, "task_id": task_id, "task_title": record.get("title", ""),
+                        "restore_available": False, "kind": "directory",
+                    })
+                continue
+
+            if target.is_symlink():
+                issues.append({
+                    "level": "error", "code": "protected_path_replaced_by_symlink",
+                    "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
+                    "restore_available": True, "kind": kind or "file",
+                })
+                continue
             if kind == "directory":
                 if any(relative.startswith(folder.rstrip("/") + "/") for folder in missing_directories):
                     continue
@@ -323,10 +363,18 @@ def validate_protected_paths(
         seen_added_directories = set()
         for folder in directory_roots:
             folder_path = project / Path(folder)
-            if not folder_path.is_dir():
+            if not folder_path.is_dir() or folder_path.is_symlink():
                 continue
             for source, kind in _walk_directory(folder_path, project):
                 relative = source.relative_to(project).as_posix()
+                if kind == "symlink":
+                    if relative not in expected_files and relative not in expected_directories:
+                        issues.append({
+                            "level": "warning", "code": "protected_symlink_added",
+                            "file": relative, "task_id": task_id, "task_title": record.get("title", ""),
+                            "restore_available": False, "kind": "symlink",
+                        })
+                    continue
                 if kind == "directory":
                     if (
                         relative not in expected_directories
@@ -373,42 +421,100 @@ def restore_protected_path(
         raise FileNotFoundError("The requested path is not present in the saved snapshot: " + relative)
 
     protection_root = storage_root.resolve()
-    snapshot_root = (storage_root / Path(record["snapshot"])).resolve()
+    snapshot_value = Path(str(record.get("snapshot") or ""))
+    if snapshot_value.is_absolute() or ".." in snapshot_value.parts:
+        raise ValueError("The saved snapshot path is invalid.")
+    snapshot_root = storage_root
+    for part in snapshot_value.parts:
+        snapshot_root = snapshot_root / part
+        if snapshot_root.is_symlink():
+            raise RuntimeError("The saved snapshot contains a symbolic link.")
     try:
-        snapshot_root.relative_to(protection_root)
+        snapshot_root.resolve().relative_to(protection_root)
     except ValueError as exc:
         raise ValueError("The saved snapshot path is outside PlanGuard's protection storage.") from exc
+
+    def safe_snapshot_path(value: str | Path) -> Path:
+        relative_backup = Path(value)
+        if relative_backup.is_absolute() or ".." in relative_backup.parts:
+            raise ValueError("The requested backup path is invalid.")
+        candidate = snapshot_root
+        for part in relative_backup.parts:
+            candidate = candidate / part
+            if candidate.is_symlink():
+                raise RuntimeError("The saved snapshot contains a symbolic link: " + str(relative_backup))
+        try:
+            candidate.resolve().relative_to(snapshot_root.resolve())
+        except ValueError as exc:
+            raise ValueError("The requested backup path is outside the saved snapshot.") from exc
+        return candidate
+
+    def verify_backup(entry_item: dict[str, Any], source_item: Path) -> None:
+        if not source_item.is_file() or source_item.is_symlink():
+            raise FileNotFoundError("The saved backup is missing: " + str(entry_item.get("path", "")))
+        expected_hash = entry_item.get("sha256")
+        if not isinstance(expected_hash, str) or _sha256(source_item) != expected_hash:
+            raise RuntimeError("Snapshot integrity check failed for: " + str(entry_item.get("path", "")))
+
+    def ensure_directory_without_symlinks(directory: Path) -> None:
+        relative_directory = directory.relative_to(project)
+        current = project
+        for part in relative_directory.parts:
+            current = current / part
+            if current.is_symlink():
+                current.unlink()
+            elif current.exists() and not current.is_dir():
+                current.unlink()
+            current.mkdir(exist_ok=True)
+
+    def remove_destination_file(destination: Path) -> None:
+        if destination.is_symlink():
+            destination.unlink()
+        elif destination.is_dir():
+            shutil.rmtree(destination)
+        elif destination.exists():
+            destination.unlink()
+
     if entry.get("kind") == "directory":
-        source = (snapshot_root / "files" / Path(relative)).resolve()
-        try:
-            source.relative_to(snapshot_root)
-        except ValueError as exc:
-            raise ValueError("The requested backup path is invalid.") from exc
-        if not source.is_dir():
+        prefix = relative.rstrip("/") + "/"
+        directory_entries = [
+            item for item in record.get("entries", [])
+            if item.get("kind") == "directory"
+            and (item.get("path") == relative or str(item.get("path", "")).startswith(prefix))
+        ]
+        file_entries = [
+            item for item in record.get("entries", [])
+            if item.get("kind") == "file" and str(item.get("path", "")).startswith(prefix)
+        ]
+
+        # Verify the entire requested folder snapshot before changing the project.
+        root_backup = safe_snapshot_path(Path("files") / Path(relative))
+        if not root_backup.is_dir():
             raise FileNotFoundError("The folder snapshot is missing: " + relative)
-        if target.is_file():
-            target.unlink()
-        target.mkdir(parents=True, exist_ok=True)
-        for current, directories, filenames in os.walk(source):
-            relative_current = Path(current).relative_to(source)
-            destination_dir = target / relative_current
-            destination_dir.mkdir(parents=True, exist_ok=True)
-            for name in filenames:
-                file_source = Path(current) / name
-                if file_source.is_symlink():
-                    continue
-                shutil.copy2(file_source, destination_dir / name)
+        for directory_entry in directory_entries:
+            backup_directory = safe_snapshot_path(Path("files") / Path(directory_entry["path"]))
+            if not backup_directory.is_dir():
+                raise FileNotFoundError("The folder snapshot is missing: " + str(directory_entry["path"]))
+
+        verified_files: list[tuple[dict[str, Any], Path]] = []
+        for file_entry in file_entries:
+            source = safe_snapshot_path(file_entry.get("backup", ""))
+            verify_backup(file_entry, source)
+            verified_files.append((file_entry, source))
+
+        for directory_entry in sorted(directory_entries, key=lambda item: len(Path(item["path"]).parts)):
+            ensure_directory_without_symlinks(project / Path(directory_entry["path"]))
+
+        for file_entry, source in verified_files:
+            destination = project / Path(file_entry["path"])
+            ensure_directory_without_symlinks(destination.parent)
+            remove_destination_file(destination)
+            shutil.copy2(source, destination)
     else:
-        source = (snapshot_root / Path(entry["backup"])).resolve()
-        try:
-            source.relative_to(snapshot_root)
-        except ValueError as exc:
-            raise ValueError("The requested backup path is invalid.") from exc
-        if target.is_dir():
-            shutil.rmtree(target)
-        if not source.is_file():
-            raise FileNotFoundError("The file snapshot is missing: " + relative)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        source = safe_snapshot_path(entry.get("backup", ""))
+        verify_backup(entry, source)
+        ensure_directory_without_symlinks(target.parent)
+        remove_destination_file(target)
         shutil.copy2(source, target)
 
     return relative

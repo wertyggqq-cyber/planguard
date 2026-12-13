@@ -126,7 +126,11 @@ def _get_integrity_key(
     parent.mkdir(parents=True, exist_ok=True)
     if parent.is_symlink():
         raise RuntimeError("The protection integrity key directory cannot be a symbolic link.")
-    key_path = parent.resolve() / raw_key_path.name
+    lexical_parent = Path(os.path.abspath(parent))
+    resolved_parent = parent.resolve()
+    if os.path.normcase(str(lexical_parent)) != os.path.normcase(str(resolved_parent)):
+        raise RuntimeError("The protection integrity key path cannot traverse a symbolic-link directory.")
+    key_path = resolved_parent / raw_key_path.name
     if key_path.is_symlink():
         raise RuntimeError("The protection integrity key cannot be a symbolic link.")
 
@@ -729,7 +733,9 @@ def validate_protected_paths(
         }
         storage_root = _storage_root(project, storage_dir)
         for trusted_task_id in sorted(trusted_task_ids):
-            record = state["tasks"][trusted_task_id]
+            record = state["tasks"].get(trusted_task_id)
+            if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
+                continue
             try:
                 snapshot_root = _safe_snapshot_root(storage_root, record.get("snapshot"))
             except (OSError, ValueError, RuntimeError):

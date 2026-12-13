@@ -51,6 +51,8 @@ const TEXT = {
     issue_protection_backup_directory_missing: "Папка в снимке защиты отсутствует: '{file}'.",
     tasks_ready_to_mark: "{count} открытых задач имеют все обязательные пути. Отметьте их выполненными, чтобы обновить прогресс.",
     no_tasks_ready: "Пока нет открытых задач со всеми найденными обязательными путями.",
+    complete_ready_tasks: "Завершить готовые ({count})",
+    batch_completed: "Завершено задач: {count}. Для каждой создан снимок защиты.",
     unknown_validation_issue: "Не удалось отобразить сообщение проверки",
     issue_unplanned_directory: "Папка '{file}' не указана ни в одной задаче плана",
     issue_planned_path_deleted: "Удалён путь из плана: '{file}'. Задача: #{task_id} '{task_title}'",
@@ -125,6 +127,8 @@ const TEXT = {
     issue_protection_backup_directory_missing: "A directory is missing from the protection snapshot: '{file}'.",
     tasks_ready_to_mark: "{count} open tasks have all required paths. Mark them complete to update project progress.",
     no_tasks_ready: "No open tasks have all required paths yet.",
+    complete_ready_tasks: "Complete ready tasks ({count})",
+    batch_completed: "Completed tasks: {count}. A protection snapshot was created for each.",
     unknown_validation_issue: "Could not display this validation issue",
     issue_unplanned_directory: "Folder '{file}' is not listed in any plan task",
     issue_planned_path_deleted: "A planned path was deleted: '{file}'. Task: #{task_id} '{task_title}'",
@@ -178,6 +182,7 @@ function setBusy(isBusy, message) {
   $("#refresh-project").disabled = isBusy;
   $("#validate-project").disabled = isBusy;
   $("#create-plan").disabled = isBusy;
+  $("#complete-ready-tasks").disabled = isBusy || Number($("#complete-ready-tasks").dataset.count || 0) === 0;
   if (message) setStatus(message);
 }
 
@@ -271,6 +276,10 @@ function renderTasks(tasks, summary) {
   $("#progress-readiness").textContent = readyCount
     ? t("tasks_ready_to_mark").replace("{count}", String(readyCount))
     : t("no_tasks_ready");
+  const completeReadyButton = $("#complete-ready-tasks");
+  completeReadyButton.dataset.count = String(readyCount);
+  completeReadyButton.textContent = t("complete_ready_tasks").replace("{count}", String(readyCount));
+  completeReadyButton.disabled = state.busy || readyCount === 0;
 
   const body = $("#tasks-body");
   body.replaceChildren();
@@ -544,6 +553,33 @@ async function setTaskCompletion(taskId, done) {
   await validateProject({ silent: true });
 }
 
+
+async function completeReadyTasks() {
+  if (!state.projectDir || state.busy) return;
+  const readyCount = Number($("#complete-ready-tasks").dataset.count || 0);
+  if (!readyCount) return;
+  try {
+    setBusy(true, t("checking"));
+    const result = await window.planGuard.completeReadyTasks({
+      project_dir: state.projectDir,
+      plan_file: state.planFile
+    });
+    state.planText = result.plan_text || state.planText;
+    renderTasks(result.tasks || [], result.summary || {});
+    if (!state.planEditorDirty) $("#plan-source").value = state.planText;
+    setStatus(
+      t("batch_completed").replace("{count}", String(result.completed_count || 0)),
+      "success"
+    );
+  } catch (error) {
+    setStatus(error.message || t("failed"), "error");
+    await refreshProject();
+  } finally {
+    setBusy(false);
+  }
+  await validateProject({ silent: true });
+}
+
 function openPlanEditor() {
   if (!state.projectDir) {
     setStatus(t("select_project_first"), "error");
@@ -731,6 +767,7 @@ $("#choose-plan").addEventListener("click", choosePlan);
 $("#open-plan").addEventListener("click", openPlan);
 $("#create-plan").addEventListener("click", createPlan);
 $("#refresh-project").addEventListener("click", refreshProject);
+$("#complete-ready-tasks").addEventListener("click", completeReadyTasks);
 $("#edit-plan").addEventListener("click", openPlanEditor);
 $("#close-plan-editor").addEventListener("click", closePlanEditor);
 $("#add-plan-task").addEventListener("click", addPlanTask);

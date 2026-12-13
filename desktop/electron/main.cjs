@@ -229,6 +229,8 @@ function registerIpcHandlers() {
     requestBackend("save_plan", withProtectionStorage(payload)));
   ipcMain.handle("plan:task-status", (_event, payload) =>
     requestBackend("set_task_status", withProtectionStorage(payload)));
+  ipcMain.handle("plan:complete-ready-tasks", (_event, payload) =>
+    requestBackend("complete_ready_tasks", withProtectionStorage(payload)));
   ipcMain.handle("protection:restore", (_event, payload) =>
     requestBackend("restore_protected_path", withProtectionStorage(payload)));
 

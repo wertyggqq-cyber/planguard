@@ -12,5 +12,6 @@ contextBridge.exposeInMainWorld("planGuard", Object.freeze({
   createPlan: (payload) => ipcRenderer.invoke("plan:create", payload),
   savePlan: (payload) => ipcRenderer.invoke("plan:save", payload),
   setTaskStatus: (payload) => ipcRenderer.invoke("plan:task-status", payload),
+  completeReadyTasks: (payload) => ipcRenderer.invoke("plan:complete-ready-tasks", payload),
   restoreProtectedPath: (payload) => ipcRenderer.invoke("protection:restore", payload)
 }));

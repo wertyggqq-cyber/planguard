@@ -379,3 +379,61 @@ def test_no_git_scan_reports_build_and_dist_directories(tmp_path):
     directories = {item["path"] for item in entries if item["kind"] == "directory"}
     assert {"build", "dist"} <= directories
     assert "build/large-output.bin" not in {item["path"] for item in entries}
+
+
+
+def test_validate_bootstraps_snapshot_for_task_marked_done_in_plan(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text("## Stage\n- [x] Create app [files: app.py]\n", encoding="utf-8")
+    source = project / "app.py"
+    source.write_text("original", encoding="utf-8")
+    protection_dir = tmp_path / "user-data" / "protection" / "project-key"
+
+    first = electron_backend.dispatch(
+        "validate_project",
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "mode": "nogit",
+            "protection_dir": str(protection_dir),
+        },
+    )
+    assert not any(item["code"] == "completed_task_snapshot_missing" for item in first["issues"])
+    assert (protection_dir / "protected.json").is_file()
+
+    source.write_text("changed", encoding="utf-8")
+    second = electron_backend.dispatch(
+        "validate_project",
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "mode": "nogit",
+            "protection_dir": str(protection_dir),
+        },
+    )
+    assert any(item["code"] == "protected_file_modified" for item in second["issues"])
+
+
+def test_validate_reports_done_task_with_missing_paths_and_no_snapshot(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text("## Stage\n- [x] Create app [files: missing.py]\n", encoding="utf-8")
+    protection_dir = tmp_path / "user-data" / "protection" / "project-key"
+
+    result = electron_backend.dispatch(
+        "validate_project",
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "mode": "nogit",
+            "protection_dir": str(protection_dir),
+        },
+    )
+
+    issue = next(item for item in result["issues"] if item["code"] == "completed_task_snapshot_missing")
+    assert issue["missing_paths"] == ["missing.py"]
+    assert issue["task_id"] == "1.1"
+    assert not (protection_dir / "protected.json").exists()

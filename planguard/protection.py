@@ -188,8 +188,12 @@ def create_task_snapshot(project: Path, task: dict[str, Any], storage_dir: Path 
                 backup_rel = rel
                 destination = data_root / Path(backup_rel)
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                source_hash = _sha256(source)
                 shutil.copy2(source, destination)
-                entry["sha256"] = _sha256(source)
+                backup_hash = _sha256(destination)
+                if source_hash != backup_hash:
+                    raise RuntimeError("A protected file changed while its snapshot was being created: " + rel)
+                entry["sha256"] = backup_hash
                 entry["backup"] = (Path("files") / Path(backup_rel)).as_posix()
             entries[rel] = entry
 

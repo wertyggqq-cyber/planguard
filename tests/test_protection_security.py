@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 
 import pytest
 
@@ -142,3 +143,58 @@ def test_directory_restore_preflights_all_backups_before_writing(tmp_path):
 
     assert (source / "a.py").read_text(encoding="utf-8") == "modified a"
     assert (source / "b.py").read_text(encoding="utf-8") == "modified b"
+
+
+def test_restore_rejects_traversal_in_directory_manifest_entry(tmp_path):
+    project = tmp_path / "project"
+    source = project / "src"
+    source.mkdir(parents=True)
+    (source / "app.py").write_text("original", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("must remain untouched", encoding="utf-8")
+    storage = tmp_path / "state"
+
+    _snapshot(project, storage, "1.1", "src")
+    manifest_path = storage / "protected.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    file_entry = next(
+        entry for entry in manifest["tasks"]["1.1"]["entries"]
+        if entry["kind"] == "file"
+    )
+    file_entry["path"] = "src/../../outside.txt"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="non-canonical project path"):
+        restore_protected_path(project, "1.1", "src", storage_dir=storage)
+
+    assert outside.read_text(encoding="utf-8") == "must remain untouched"
+
+
+def test_validation_rejects_traversal_in_manifest_directory_root(tmp_path):
+    project = tmp_path / "project"
+    source = project / "src"
+    source.mkdir(parents=True)
+    (source / "app.py").write_text("original", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "unexpected.txt").write_text("outside project", encoding="utf-8")
+    storage = tmp_path / "state"
+
+    _snapshot(project, storage, "1.1", "src")
+    manifest_path = storage / "protected.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    directory_entry = next(
+        entry for entry in manifest["tasks"]["1.1"]["entries"]
+        if entry["kind"] == "directory"
+    )
+    directory_entry["path"] = "../outside"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    issues = validate_protected_paths(
+        project,
+        [{"id": "1.1", "title": "Protect project output", "done": True, "files": ["src"]}],
+        storage_dir=storage,
+    )
+
+    assert any(issue["code"] == "protection_manifest_invalid_path" for issue in issues)
+    assert not any(issue["file"] == "../outside/unexpected.txt" for issue in issues)

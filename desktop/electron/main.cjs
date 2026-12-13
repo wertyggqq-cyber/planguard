@@ -12,7 +12,7 @@ let nextRequestId = 1;
 const pendingRequests = new Map();
 
 const DEFAULT_SETTINGS = {
-  language: "ru",
+  language: "en",
   theme: "dark",
   projectDir: "",
   planFile: "PLAN.txt",

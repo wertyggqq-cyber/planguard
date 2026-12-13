@@ -122,6 +122,8 @@ def create_task_snapshot(project: Path, task: dict[str, Any]) -> dict[str, Any] 
         for source, kind in candidates:
             rel = source.relative_to(project).as_posix()
             entry = {"path": rel, "kind": kind}
+            if kind == "directory":
+                (data_root / Path(rel)).mkdir(parents=True, exist_ok=True)
             if kind == "file":
                 backup_rel = rel
                 destination = data_root / Path(backup_rel)
@@ -167,6 +169,8 @@ def validate_protected_paths(project: Path, tasks: list[dict[str, Any]]) -> list
             target, _ = _inside_project(project, relative)
             kind = entry.get("kind")
             if kind == "directory":
+                if any(relative.startswith(folder.rstrip("/") + "/") for folder in missing_directories):
+                    continue
                 if not target.is_dir():
                     missing_directories.add(relative)
                     issues.append({

@@ -220,3 +220,42 @@ def test_unplanned_deleted_directories_are_reported():
 
     assert len(issues) == 1
     assert issues[0].code == "unplanned_path_deleted"
+
+
+
+def test_planned_folder_covers_nested_files_and_directories():
+    validator = PlanValidator([
+        {"id": "1.1", "title": "Prepare assets", "done": False, "files": ["assets/"]}
+    ])
+
+    issues = validator.validate_changes(
+        ["assets", "assets/logo.svg", "assets/icons"],
+        change_statuses={
+            "assets": "added",
+            "assets/logo.svg": "added",
+            "assets/icons": "added",
+        },
+        path_kinds={
+            "assets": "directory",
+            "assets/logo.svg": "file",
+            "assets/icons": "directory",
+        },
+    )
+
+    assert issues == []
+
+
+def test_deleted_file_inside_planned_folder_is_not_unplanned():
+    validator = PlanValidator([
+        {"id": "1.1", "title": "Prepare assets", "done": False, "files": ["assets/"]}
+    ])
+
+    issues = validator.validate_changes(
+        ["assets/deleted.svg"],
+        change_statuses={"assets/deleted.svg": "deleted"},
+        path_kinds={"assets/deleted.svg": "file"},
+    )
+
+    assert len(issues) == 1
+    assert issues[0].code == "planned_path_deleted"
+    assert issues[0].task_id == "1.1"

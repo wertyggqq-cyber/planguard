@@ -105,6 +105,106 @@ def _canonical_state_bytes(state: dict[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
+def _generation_checkpoint_path(key_file: Path | str) -> Path:
+    return Path(str(Path(key_file).expanduser()) + ".state")
+
+
+def _verify_manifest_signature(state: dict[str, Any], key: bytes) -> None:
+    signature = state.get("integrity")
+    if (
+        not isinstance(signature, dict)
+        or signature.get("algorithm") != "hmac-sha256"
+        or not isinstance(signature.get("value"), str)
+    ):
+        raise RuntimeError("The PlanGuard protection manifest has invalid authentication metadata.")
+    expected = hmac.new(key, _canonical_state_bytes(state), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature["value"], expected):
+        raise RuntimeError(
+            "Protection manifest integrity check failed. Snapshot metadata may have been modified; restoration is disabled."
+        )
+
+
+def _fsync_directory(directory: Path) -> None:
+    if os.name != "posix":
+        return
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _read_generation_checkpoint(key_file: Path | str, key: bytes) -> dict[str, Any] | None:
+    path = _generation_checkpoint_path(key_file)
+    if path.is_symlink():
+        raise RuntimeError("The protection generation checkpoint cannot be a symbolic link.")
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise RuntimeError("The protection generation checkpoint is not a regular file.")
+    if os.name == "posix" and stat.S_IMODE(path.stat().st_mode) & 0o077:
+        raise RuntimeError("The protection generation checkpoint permissions are too broad.")
+    try:
+        checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The protection generation checkpoint is unreadable.") from exc
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("format_version") != 1
+        or type(checkpoint.get("generation")) is not int
+        or checkpoint["generation"] < 1
+        or not isinstance(checkpoint.get("manifest_sha256"), str)
+        or len(checkpoint["manifest_sha256"]) != 64
+    ):
+        raise RuntimeError("The protection generation checkpoint has an invalid format.")
+    signature = checkpoint.get("integrity")
+    if (
+        not isinstance(signature, dict)
+        or signature.get("algorithm") != "hmac-sha256"
+        or not isinstance(signature.get("value"), str)
+    ):
+        raise RuntimeError("The protection generation checkpoint authentication metadata is invalid.")
+    expected = hmac.new(key, _canonical_state_bytes(checkpoint), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature["value"], expected):
+        raise RuntimeError("The protection generation checkpoint integrity check failed.")
+    return checkpoint
+
+
+def _write_generation_checkpoint(
+    key_file: Path | str, key: bytes, generation: int, manifest_digest: str
+) -> None:
+    path = _generation_checkpoint_path(key_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise RuntimeError("The protection generation checkpoint cannot be a symbolic link.")
+    checkpoint: dict[str, Any] = {
+        "format_version": 1,
+        "generation": generation,
+        "manifest_sha256": manifest_digest,
+    }
+    checkpoint["integrity"] = {
+        "algorithm": "hmac-sha256",
+        "value": hmac.new(key, _canonical_state_bytes(checkpoint), hashlib.sha256).hexdigest(),
+    }
+    temporary_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=".protection-state-", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_name = temporary.name
+            json.dump(checkpoint, temporary, ensure_ascii=False, separators=(",", ":"))
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_name, path)
+        if os.name == "posix":
+            os.chmod(path, 0o600)
+        _fsync_directory(path.parent)
+    finally:
+        if temporary_name and os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+
+
 def _get_integrity_key(
     project: Path,
     storage_dir: Path | str | None,
@@ -267,23 +367,35 @@ def _load_state(
         raise RuntimeError("PlanGuard's protection storage cannot contain symbolic links.")
     if not path.is_file():
         if integrity_key_file is not None:
+            checkpoint_path = _generation_checkpoint_path(integrity_key_file)
+            if checkpoint_path.exists() or checkpoint_path.is_symlink():
+                raise RuntimeError(
+                    "The authenticated protection manifest is missing while its generation checkpoint still exists."
+                )
             try:
                 _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
             except RuntimeError as exc:
                 if "integrity key is missing" in str(exc):
                     return {"tasks": {}}
                 raise
-            raise RuntimeError(
-                "The authenticated protection manifest is missing while its integrity key still exists. Refusing to create a new baseline silently."
-            )
+            # A key without either a manifest or a generation checkpoint is an
+            # interrupted first write. No authenticated snapshot was committed.
+            Path(integrity_key_file).unlink(missing_ok=True)
+            return {"tasks": {}}
         return {"tasks": {}}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        manifest_bytes = path.read_bytes()
+        data = json.loads(manifest_bytes.decode("utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError("The PlanGuard protection manifest is unreadable.") from exc
     if not isinstance(data, dict) or not isinstance(data.get("tasks", {}), dict):
         raise RuntimeError("The PlanGuard protection manifest has an invalid format.")
     data.setdefault("tasks", {})
+    format_version = data.get("format_version", 1)
+    if type(format_version) is not int or format_version not in {1, 2}:
+        raise RuntimeError(
+            "The PlanGuard protection manifest uses an unsupported format version."
+        )
 
     signature = data.get("integrity")
     if signature is None:
@@ -297,6 +409,10 @@ def _load_state(
                 raise RuntimeError(
                     "Protection manifest authentication metadata is missing while its integrity key exists."
                 )
+            if _generation_checkpoint_path(integrity_key_file).exists():
+                raise RuntimeError(
+                    "The protection generation checkpoint exists but the manifest authentication metadata is missing."
+                )
             # Existing pre-authentication manifests are accepted only when no
             # key has ever been established for this project. They remain untrusted.
             data["_planguard_legacy_unsealed"] = True
@@ -307,19 +423,51 @@ def _load_state(
         raise RuntimeError(
             "This protection manifest is authenticated, but its verification key was not supplied."
         )
-    if (
-        not isinstance(signature, dict)
-        or signature.get("algorithm") != "hmac-sha256"
-        or not isinstance(signature.get("value"), str)
-    ):
-        raise RuntimeError("The PlanGuard protection manifest has invalid authentication metadata.")
-
     key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
-    expected = hmac.new(key, _canonical_state_bytes(data), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(signature["value"], expected):
+    _verify_manifest_signature(data, key)
+
+    checkpoint = _read_generation_checkpoint(integrity_key_file, key)
+    if checkpoint is None:
         raise RuntimeError(
-            "Protection manifest integrity check failed. Snapshot metadata may have been modified; restoration is disabled."
+            "The authenticated protection generation checkpoint is missing. Refusing to accept a potentially replayed manifest."
         )
+
+    pending_path = path.with_name(".protected.pending")
+    if pending_path.is_symlink():
+        raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
+    current_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    if current_digest != checkpoint["manifest_sha256"]:
+        recovered = False
+        if pending_path.is_file():
+            try:
+                pending_bytes = pending_path.read_bytes()
+                pending_data = json.loads(pending_bytes.decode("utf-8"))
+                pending_version = pending_data.get("format_version", 1) if isinstance(pending_data, dict) else None
+                pending_generation = pending_data.get("generation") if isinstance(pending_data, dict) else None
+                if (
+                    hashlib.sha256(pending_bytes).hexdigest() == checkpoint["manifest_sha256"]
+                    and type(pending_version) is int and pending_version in {1, 2}
+                    and pending_generation == checkpoint["generation"]
+                ):
+                    _verify_manifest_signature(pending_data, key)
+                    os.replace(pending_path, path)
+                    _fsync_directory(path.parent)
+                    manifest_bytes = pending_bytes
+                    data = pending_data
+                    recovered = True
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, RuntimeError, AttributeError):
+                recovered = False
+        if not recovered:
+            raise RuntimeError(
+                "The authenticated protection manifest does not match its generation checkpoint. A rollback or snapshot-store modification was detected."
+            )
+    else:
+        if data.get("generation") != checkpoint["generation"]:
+            raise RuntimeError(
+                "The authenticated protection manifest generation does not match its checkpoint."
+            )
+        if pending_path.exists():
+            pending_path.unlink()
 
     _manifest_untrusted_tasks(data)
     return data
@@ -346,6 +494,16 @@ def _write_state(
 
     if integrity_key_file is not None:
         key = _get_integrity_key(project, storage_dir, integrity_key_file, create=True)
+        checkpoint = _read_generation_checkpoint(integrity_key_file, key)
+        if state.get("integrity") is not None and checkpoint is None:
+            raise RuntimeError(
+                "Cannot update an authenticated protection manifest without its generation checkpoint."
+            )
+        if state.get("integrity") is None and checkpoint is not None:
+            raise RuntimeError(
+                "Cannot replace a missing or unauthenticated manifest while its generation checkpoint exists."
+            )
+        generation = (checkpoint["generation"] if checkpoint else 0) + 1
         requested_seals = {str(item) for item in (seal_task_ids or set())}
         task_ids = {str(task_id) for task_id in state_to_write["tasks"]}
         if not requested_seals.issubset(task_ids):
@@ -357,6 +515,7 @@ def _write_state(
             untrusted = _manifest_untrusted_tasks(state)
         untrusted.difference_update(requested_seals)
         state_to_write["format_version"] = 2
+        state_to_write["generation"] = generation
         state_to_write["untrusted_tasks"] = sorted(untrusted.intersection(task_ids))
         state_to_write.pop("integrity", None)
         signature = hmac.new(
@@ -373,15 +532,40 @@ def _write_state(
 
     temporary_name = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent,
-            prefix=".protected-", suffix=".tmp", delete=False
-        ) as temporary:
-            temporary_name = temporary.name
-            json.dump(state_to_write, temporary, ensure_ascii=False, indent=2)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        os.replace(temporary_name, path)
+        if integrity_key_file is not None:
+            pending_path = path.with_name(".protected.pending")
+            if pending_path.is_symlink():
+                raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
+            manifest_bytes = json.dumps(
+                state_to_write, ensure_ascii=False, indent=2
+            ).encode("utf-8")
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=path.parent,
+                prefix=".protected-pending-", suffix=".tmp", delete=False
+            ) as temporary:
+                temporary_name = temporary.name
+                temporary.write(manifest_bytes)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary_name, pending_path)
+            temporary_name = None
+            _write_generation_checkpoint(
+                integrity_key_file, key, generation,
+                hashlib.sha256(manifest_bytes).hexdigest(),
+            )
+            os.replace(pending_path, path)
+            _fsync_directory(path.parent)
+        else:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=".protected-", suffix=".tmp", delete=False
+            ) as temporary:
+                temporary_name = temporary.name
+                json.dump(state_to_write, temporary, ensure_ascii=False, indent=2)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary_name, path)
+            _fsync_directory(path.parent)
     finally:
         if temporary_name and os.path.exists(temporary_name):
             os.unlink(temporary_name)
@@ -812,6 +996,10 @@ def validate_protected_paths(
                         "task_title": record.get("title", ""),
                         "restore_available": False, "kind": "file",
                     })
+
+    for issue in issues:
+        if str(issue.get("task_id", "")) in untrusted_tasks:
+            issue["restore_available"] = False
 
     return issues
 

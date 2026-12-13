@@ -11,6 +11,7 @@ def test_unrelated_files_generate_one_warning_each():
     assert len(issues) == 2
     assert all(issue.level is ValidationResult.WARNING for issue in issues)
     assert [issue.file for issue in issues] == ["notes.txt", "scripts/run.py"]
+    assert all(issue.code == "unplanned_file" for issue in issues)
 
 
 def test_unrelated_file_check_can_be_disabled():
@@ -37,6 +38,8 @@ def test_changes_to_files_of_completed_tasks_warn_about_regression():
     assert issues[0].level is ValidationResult.WARNING
     assert issues[0].task_id == "1.1"
     assert issues[0].file == "config.toml"
+    assert issues[0].code == "completed_task_regression"
+    assert issues[0].task_title == "Добавить конфиг"
 
 
 def test_open_related_task_suppresses_regression_warning():

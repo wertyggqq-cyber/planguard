@@ -391,7 +391,7 @@ async function openPlan() {
     return;
   }
   try {
-    await window.planGuard.openPlan(planFile);
+    await window.planGuard.openPlan({ projectDir: state.projectDir, planFile });
     setStatus(t("plan_opened"), "success");
   } catch (error) {
     setStatus(error.message || t("failed"), "error");

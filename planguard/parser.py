@@ -42,12 +42,12 @@ _TASK_RE = re.compile(r"^[-*+]\s+\[([ xX])\]\s+(.+)$")
 _FILE_TAG_RE = re.compile(r'\[files?:\s*(?:"([^"]+)"|([^\]]+))\]', re.IGNORECASE)
 
 
-def _iter_non_code_lines(text: str):
-    """Yield plan text lines while skipping fenced code block contents."""
+def _iter_non_code_lines(text: str, with_numbers: bool = False):
+    """Yield plan lines outside fenced code blocks, optionally with 1-based line numbers."""
     fence_char: Optional[str] = None
     fence_length = 0
 
-    for line in text.splitlines():
+    for line_number, line in enumerate(text.splitlines(), start=1):
         if fence_char is not None:
             closing_match = _FENCE_CLOSE_RE.match(line)
             if closing_match:
@@ -60,16 +60,14 @@ def _iter_non_code_lines(text: str):
         opening_match = _FENCE_OPEN_RE.match(line)
         if opening_match:
             marker, info_string = opening_match.groups()
-            # Under the plan text rules, a backtick in the info string makes this
-            # an invalid opening fence made of backticks.
             if marker[0] == "`" and "`" in info_string:
-                yield line
+                yield (line_number, line) if with_numbers else line
                 continue
             fence_char = marker[0]
             fence_length = len(marker)
             continue
 
-        yield line
+        yield (line_number, line) if with_numbers else line
 
 
 def _parse_task_line(line: str):
@@ -160,7 +158,7 @@ class PlanParser:
         stage_num = 0
         task_num_in_stage = 0
 
-        for line in _iter_non_code_lines(text):
+        for line_number, line in _iter_non_code_lines(text, with_numbers=True):
             stripped = line.strip()
             if not stripped:
                 continue
@@ -190,6 +188,7 @@ class PlanParser:
                 "title": title,
                 "done": is_done,
                 "files": files,
+                "line": line_number,
             })
 
         return tasks

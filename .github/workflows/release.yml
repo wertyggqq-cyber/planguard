@@ -38,6 +38,7 @@ jobs:
           python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard-CLI --paths . packaging/windows_entry.py
           python -m PyInstaller --clean --noconfirm --onefile --console --name planguard-backend --paths . packaging/electron_backend_entry.py
           if (-not (Test-Path "dist/planguard-backend.exe")) { throw "Python backend was not built." }
+          python packaging/smoke_test_backend.py dist/planguard-backend.exe
           & ./dist/PlanGuard-CLI.exe --version
           if ($LASTEXITCODE -ne 0) { throw "CLI smoke test failed." }
       - name: Set up Node.js
@@ -94,6 +95,7 @@ jobs:
           python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard-CLI --paths . packaging/windows_entry.py
           python -m PyInstaller --clean --noconfirm --onefile --console --name planguard-backend --paths . packaging/electron_backend_entry.py
           ./dist/PlanGuard-CLI --version
+          python packaging/smoke_test_backend.py dist/planguard-backend
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

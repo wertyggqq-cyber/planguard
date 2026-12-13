@@ -1,0 +1,121 @@
+from pathlib import Path
+
+import pytest
+
+from planguard.protection import (
+    create_task_snapshot,
+    restore_protected_path,
+    validate_protected_paths,
+)
+
+
+def _make_link(link: Path, target: Path, *, directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"Symbolic links are unavailable in this environment: {exc}")
+
+
+def _snapshot(project: Path, storage: Path, task_id: str, path: str) -> dict:
+    task = {"id": task_id, "title": "Protect project output", "done": True, "files": [path]}
+    return create_task_snapshot(project, task, storage_dir=storage)
+
+
+def test_snapshot_rejects_symlinks_nested_in_protected_directory(tmp_path):
+    project = tmp_path / "project"
+    source = project / "src"
+    source.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside", encoding="utf-8")
+    _make_link(source / "linked.txt", outside)
+
+    with pytest.raises(ValueError, match="Symbolic links cannot be protected"):
+        _snapshot(project, tmp_path / "state", "1.1", "src")
+
+
+def test_validation_reports_new_symlinks_in_protected_directory(tmp_path):
+    project = tmp_path / "project"
+    source = project / "src"
+    source.mkdir(parents=True)
+    (source / "app.py").write_text("print('ok')", encoding="utf-8")
+    storage = tmp_path / "state"
+
+    _snapshot(project, storage, "1.1", "src")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside", encoding="utf-8")
+    _make_link(source / "unexpected.txt", outside)
+
+    issues = validate_protected_paths(
+        project,
+        [{"id": "1.1", "title": "Protect project output", "done": True, "files": ["src"]}],
+        storage_dir=storage,
+    )
+    assert any(issue["code"] == "protected_symlink_added" and issue["file"] == "src/unexpected.txt"
+               for issue in issues)
+
+
+def test_restore_replaces_final_symlink_without_writing_through_it(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    protected_file = project / "app.py"
+    protected_file.write_text("original", encoding="utf-8")
+    outside = tmp_path / "outside.py"
+    outside.write_text("must stay untouched", encoding="utf-8")
+    storage = tmp_path / "state"
+
+    _snapshot(project, storage, "1.1", "app.py")
+    protected_file.unlink()
+    _make_link(protected_file, outside)
+
+    restored = restore_protected_path(project, "1.1", "app.py", storage_dir=storage)
+
+    assert restored == "app.py"
+    assert not protected_file.is_symlink()
+    assert protected_file.read_text(encoding="utf-8") == "original"
+    assert outside.read_text(encoding="utf-8") == "must stay untouched"
+
+
+def test_restore_refuses_corrupted_snapshot_before_modifying_project(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    protected_file = project / "app.py"
+    protected_file.write_text("original", encoding="utf-8")
+    storage = tmp_path / "state"
+
+    snapshot = _snapshot(project, storage, "1.1", "app.py")
+    backup = storage / snapshot["snapshot"] / snapshot["entries"][0]["backup"]
+    backup.write_text("tampered backup", encoding="utf-8")
+    protected_file.write_text("current project data", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Snapshot integrity check failed"):
+        restore_protected_path(project, "1.1", "app.py", storage_dir=storage)
+
+    assert protected_file.read_text(encoding="utf-8") == "current project data"
+
+
+def test_validation_reports_parent_symlink_and_restore_fails_closed(tmp_path):
+    project = tmp_path / "project"
+    folder = project / "src"
+    folder.mkdir(parents=True)
+    source_file = folder / "app.py"
+    source_file.write_text("original", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "app.py").write_text("outside", encoding="utf-8")
+    storage = tmp_path / "state"
+
+    _snapshot(project, storage, "1.1", "src/app.py")
+    source_file.unlink()
+    folder.rmdir()
+    _make_link(folder, outside, directory=True)
+
+    issues = validate_protected_paths(
+        project,
+        [{"id": "1.1", "title": "Protect project output", "done": True, "files": ["src/app.py"]}],
+        storage_dir=storage,
+    )
+    assert any(issue["code"] == "protected_parent_symlink" and issue["file"] == "src"
+               for issue in issues)
+
+    with pytest.raises(ValueError, match="symbolic-link parent"):
+        restore_protected_path(project, "1.1", "src/app.py", storage_dir=storage)

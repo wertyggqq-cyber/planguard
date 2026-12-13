@@ -189,6 +189,85 @@ function withProtectionStorage(payload) {
   };
 }
 
+let monitoredPlan = null;
+let planDeletionTimer = null;
+let planDeletionCheckInFlight = false;
+
+const PLAN_DELETION_NOTICE_MARKER = "[PlanGuard PLAN.txt deletion notice]";
+
+async function writePlanDeletionNotice(projectDir) {
+  const noticePath = path.join(projectDir, "README.txt");
+  const notice = [
+    PLAN_DELETION_NOTICE_MARKER,
+    "",
+    "# PlanGuard: PLAN.txt",
+    "",
+    "Удалять PLAN.txt нельзя. Этот файл содержит план проекта и необходим для корректной работы PlanGuard.",
+    "Если файл был удалён случайно, восстановите его из резервной копии.",
+    "",
+    "Do not delete PLAN.txt. This file contains the project plan and is required by PlanGuard.",
+    "If it was deleted accidentally, restore it from a backup.",
+    "",
+    "Detected at: " + new Date().toISOString(),
+    ""
+  ].join("\n");
+
+  try {
+    await fs.promises.writeFile(noticePath, notice, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    if (!error || error.code !== "EEXIST") throw error;
+    const existing = await fs.promises.readFile(noticePath, "utf8");
+    if (!existing.includes(PLAN_DELETION_NOTICE_MARKER)) {
+      await fs.promises.appendFile(noticePath, "\n" + notice, "utf8");
+    }
+  }
+}
+
+function checkMonitoredPlan() {
+  if (!monitoredPlan || planDeletionCheckInFlight) return;
+  planDeletionCheckInFlight = true;
+  fs.promises.stat(monitoredPlan.planPath).then((info) => {
+    if (!info.isFile()) throw Object.assign(new Error("Plan path is not a file"), { code: "ENOENT" });
+    monitoredPlan.wasPresent = true;
+  }).catch((error) => {
+    if (error && error.code === "ENOENT" && monitoredPlan.wasPresent && !monitoredPlan.noticeWritten) {
+      monitoredPlan.noticeWritten = true;
+      writePlanDeletionNotice(monitoredPlan.projectDir).catch((noticeError) => {
+        monitoredPlan.noticeWritten = false;
+        if (!app.isPackaged) console.error("Could not create PLAN.txt deletion notice:", noticeError);
+      });
+    }
+  }).finally(() => {
+    planDeletionCheckInFlight = false;
+  });
+}
+
+function startPlanDeletionMonitor(payload) {
+  if (planDeletionTimer) clearInterval(planDeletionTimer);
+  planDeletionTimer = null;
+  monitoredPlan = null;
+
+  if (!payload || typeof payload.project_dir !== "string" || !payload.project_dir.trim()) return;
+  const projectDir = path.resolve(payload.project_dir);
+  const configuredPlan = typeof payload.plan_file === "string" && payload.plan_file.trim()
+    ? payload.plan_file.trim()
+    : "PLAN.txt";
+  const planPath = path.isAbsolute(configuredPlan)
+    ? path.resolve(configuredPlan)
+    : path.resolve(projectDir, configuredPlan);
+
+  if (path.basename(planPath).toLowerCase() !== "plan.txt") return;
+  try {
+    if (!fs.statSync(projectDir).isDirectory() || !fs.statSync(planPath).isFile()) return;
+  } catch {
+    return;
+  }
+
+  monitoredPlan = { projectDir, planPath, wasPresent: true, noticeWritten: false };
+  planDeletionTimer = setInterval(checkMonitoredPlan, 500);
+  if (typeof planDeletionTimer.unref === "function") planDeletionTimer.unref();
+}
+
 function registerIpcHandlers() {
   ipcMain.handle("app:info", () => ({
     version: app.getVersion(),
@@ -221,7 +300,11 @@ function registerIpcHandlers() {
     return result.canceled ? null : result.filePaths[0];
   });
 
-  ipcMain.handle("plan:load", (_event, payload) => requestBackend("load_project", payload));
+  ipcMain.handle("plan:load", async (_event, payload) => {
+    const result = await requestBackend("load_project", payload);
+    startPlanDeletionMonitor(payload);
+    return result;
+  });
   ipcMain.handle("plan:validate", (_event, payload) =>
     requestBackend("validate_project", withProtectionStorage(payload)));
   ipcMain.handle("plan:create", (_event, payload) => requestBackend("create_plan", payload));
@@ -318,6 +401,9 @@ if (!hasLock) {
   });
 
   app.on("before-quit", () => {
+    if (planDeletionTimer) clearInterval(planDeletionTimer);
+    planDeletionTimer = null;
+    monitoredPlan = null;
     if (backendProcess && !backendProcess.killed) backendProcess.kill();
   });
 

@@ -250,7 +250,6 @@ function renderTasks(tasks, summary) {
   for (const task of tasks) {
     const row = document.createElement("tr");
     const statusCell = document.createElement("td");
-    const status = document.createElement("span");
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.className = "task-completion-toggle";

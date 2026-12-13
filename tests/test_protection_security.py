@@ -437,3 +437,91 @@ def test_validation_reports_missing_directory_inside_authenticated_snapshot(tmp_
         and issue["file"] == "src/empty"
         for issue in issues
     )
+
+
+def test_untrusted_legacy_task_disables_restore_for_all_issues(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    protected_file = project / "app.py"
+    protected_file.write_text("legacy", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage)
+    protected_file.unlink()
+
+    issues = validate_protected_paths(
+        project, [task], storage_dir=storage, integrity_key_file=key_file
+    )
+    untrusted = next(issue for issue in issues if issue["code"] == "protection_manifest_untrusted")
+    deleted = next(issue for issue in issues if issue["code"] == "protected_file_deleted")
+    assert untrusted["restore_available"] is False
+    assert deleted["restore_available"] is False
+
+
+def test_authenticated_manifest_rollback_is_detected(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "app.py"
+    source.write_text("snapshot A", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    old_manifest = (storage / "protected.json").read_bytes()
+
+    source.write_text("snapshot B", encoding="utf-8")
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    (storage / "protected.json").write_bytes(old_manifest)
+
+    with pytest.raises(RuntimeError, match="rollback or snapshot-store modification"):
+        validate_protected_paths(
+            project, [task], storage_dir=storage, integrity_key_file=key_file
+        )
+
+
+def test_interrupted_authenticated_manifest_commit_recovers_from_pending(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "app.py"
+    source.write_text("snapshot A", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    old_manifest = (storage / "protected.json").read_bytes()
+
+    source.write_text("snapshot B", encoding="utf-8")
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    new_manifest = (storage / "protected.json").read_bytes()
+
+    # Simulate a process interruption after checkpoint replacement but before
+    # promoting the prepared manifest to protected.json.
+    (storage / ".protected.pending").write_bytes(new_manifest)
+    (storage / "protected.json").write_bytes(old_manifest)
+
+    validate_protected_paths(
+        project, [task], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert (storage / "protected.json").read_bytes() == new_manifest
+    assert not (storage / ".protected.pending").exists()
+
+
+def test_manifest_rejects_unsupported_format_version(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "app.py").write_text("content", encoding="utf-8")
+    storage = tmp_path / "state"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    snapshot = create_task_snapshot(project, task, storage_dir=storage)
+    manifest_path = storage / "protected.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["format_version"] = 999
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="unsupported format version"):
+        validate_protected_paths(project, [task], storage_dir=storage)

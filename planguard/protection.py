@@ -177,11 +177,52 @@ def create_task_snapshot(project: Path, task: dict[str, Any], storage_dir: Path 
     state = _load_state(project, storage_dir)
     state["tasks"][str(task["id"])] = {
         "title": str(task.get("title") or ""),
+        "paths": declared,
         "snapshot": snapshot_rel,
         "entries": [entries[key] for key in sorted(entries)],
     }
     _write_state(project, state, storage_dir)
     return state["tasks"][str(task["id"])]
+
+
+def ensure_task_snapshots(
+    project: Path, tasks: list[dict[str, Any]],
+    storage_dir: Path | str | None = None
+) -> list[dict[str, Any]]:
+    """Create or refresh missing snapshots for tasks already marked complete in PLAN.txt."""
+    state = _load_state(project, storage_dir)
+    saved_tasks = state.get("tasks", {})
+    issues: list[dict[str, Any]] = []
+
+    for task in tasks:
+        if not task.get("done"):
+            continue
+        task_id = str(task.get("id", ""))
+        declared = list(dict.fromkeys(task.get("files") or []))
+        if not declared:
+            continue
+
+        current = saved_tasks.get(task_id)
+        title = str(task.get("title") or "")
+        if current and current.get("title") == title and current.get("paths") == declared:
+            continue
+
+        try:
+            create_task_snapshot(project, task, storage_dir=storage_dir)
+            saved_tasks = _load_state(project, storage_dir).get("tasks", {})
+        except (OSError, ValueError) as exc:
+            issues.append({
+                "level": "warning",
+                "code": "completed_task_snapshot_missing",
+                "message": str(exc),
+                "file": "",
+                "task_id": task_id,
+                "task_title": title,
+                "restore_available": False,
+                "kind": "file",
+            })
+
+    return issues
 
 
 def remove_task_protection(

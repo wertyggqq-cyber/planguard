@@ -121,7 +121,7 @@ const state = {
   projectDir: "",
   planFile: "PLAN.txt",
   mode: "git",
-  version: "0.5.2",
+  version: "0.6.0",
   busy: false,
   lastValidation: null,
   planText: "",

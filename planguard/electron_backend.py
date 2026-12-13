@@ -331,19 +331,20 @@ def _complete_ready_tasks(payload: dict[str, Any]) -> dict[str, Any]:
     content = loaded["plan_text"]
     lines = content.splitlines(keepends=True)
     baseline_task_ids = set()
-    pattern = re.compile(r"^(\\s*[-*+]\\s+\\[)[ xX](\\]\\s+.*)$")
     for task in ready_tasks:
         line_index = int(task["line"]) - 1
         if line_index < 0 or line_index >= len(lines):
             raise RuntimeError("Could not locate task line in PLAN.txt: " + str(task["id"]))
-        updated, count = pattern.subn(
-            lambda match: match.group(1) + "x" + match.group(2),
-            lines[line_index],
-            count=1,
-        )
-        if count != 1:
+        line = lines[line_index]
+        checkbox_start = line.find("[")
+        if (
+            checkbox_start < 0
+            or checkbox_start + 2 >= len(line)
+            or line[checkbox_start + 2] != "]"
+            or line[checkbox_start + 1] not in {" ", "x", "X"}
+        ):
             raise RuntimeError("Could not update task checkbox in PLAN.txt: " + str(task["id"]))
-        lines[line_index] = updated
+        lines[line_index] = line[:checkbox_start + 1] + "x" + line[checkbox_start + 2:]
         baseline_task_ids.add(str(task["id"]))
 
     result = _save_plan(

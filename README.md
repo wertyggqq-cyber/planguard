@@ -42,9 +42,9 @@ That's the basic format:
 
 ## Desktop app
 
-PlanGuard includes a native desktop interface built with Python's Tkinter. It lets you select a project folder and `PLAN.txt`, review task progress, view changed files, and run validation without using a terminal. The Windows installer creates a Start Menu shortcut (and an optional desktop shortcut).
+The PlanGuard desktop app uses Electron with an HTML/CSS/JavaScript interface and the existing Python validation engine. The Python backend is bundled inside each desktop build, so users do not need to install Python, Node.js, npm, or development tools.
 
-Launch the app from the Start Menu as **PlanGuard**, or run `planguard-gui` after installing with pip. The CLI remains available as `planguard` for scripts and automation.
+The desktop app includes project and plan selection, task progress, changed-file inspection, Git and No-Git validation, English/Russian language selection, and light/dark themes. Settings are saved between launches. The command-line tool remains available as a separate download for scripts and automation.
 
 ## Why PlanGuard?
 
@@ -92,25 +92,11 @@ PlanGuard checks file-to-task relationships. It does **not** inspect code qualit
 
 The latest stable release is available on [GitHub Releases](https://github.com/wertyggqq-cyber/planguard/releases/latest).
 
-### Windows — recommended
+### Windows
 
-Download **PlanGuard-Setup.exe** from [the latest release](https://github.com/wertyggqq-cyber/planguard/releases/latest) and run it.
+Download **PlanGuard-Setup.exe** from [the latest release](https://github.com/wertyggqq-cyber/planguard/releases/latest) and run it. The installer includes Electron, the Python backend, and the desktop interface. No separate Python or Node.js installation is required.
 
-The installer:
-
-- installs PlanGuard for the current Windows user;
-- includes the desktop app and CLI as standalone executables;
-- creates a Start Menu shortcut for the GUI (desktop shortcut is optional);
-- adds the installation directory to the user's `PATH`.
-
-Open a new terminal and check the installation:
-
-```powershell
-planguard --version
-planguard-gui
-```
-
-Git for Windows is required for commands that inspect Git changes. The `verify -nogit` mode scans files without invoking Git.
+The standalone **PlanGuard-CLI.exe** is also available in the release assets for terminal use. Git for Windows is required for Git-based validation; No-Git mode scans the selected project folder.
 
 ### Windows — PowerShell
 
@@ -124,17 +110,11 @@ This installer uses Python 3.10+ already installed on your system and requires G
 
 ### Linux
 
-```bash
-curl -fsSL https://github.com/wertyggqq-cyber/planguard/releases/latest/download/install.sh | bash
-```
+Download the **PlanGuard-*.AppImage** file from [the latest release](https://github.com/wertyggqq-cyber/planguard/releases/latest), make it executable, and launch it. A `.tar.gz` package and standalone **PlanGuard-CLI** binary are also provided. The desktop package includes its own Electron and Python runtime.
 
 ### macOS
 
-```bash
-curl -fsSL https://github.com/wertyggqq-cyber/planguard/releases/latest/download/install.sh | bash
-```
-
-The Linux/macOS installer creates an isolated environment under `~/.local/share/planguard`, installs the wheel from the latest release, and adds the `planguard` command to `~/.local/bin`. It requires Python 3.10+ and Git. Open a new terminal after installation.
+Choose the package matching your Mac: **x64** for Intel Macs or **arm64** for Apple Silicon Macs. Download the matching **.dmg** file from [the latest release](https://github.com/wertyggqq-cyber/planguard/releases/latest). The desktop app includes its own runtime; Python and Node.js are not required. Current macOS builds are not code-signed or notarized, so macOS may ask you to approve the app before the first launch.
 
 ### Install with pip
 

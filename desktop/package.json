@@ -1,0 +1,20 @@
+{
+  "name": "planguard-desktop",
+  "version": "0.5.0",
+  "private": true,
+  "description": "PlanGuard desktop application",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check electron/main.cjs && node --check electron/preload.cjs && node --check src/app.js && node --check electron-builder.config.cjs && node scripts/check-version.cjs",
+    "pack": "electron-builder --dir --config electron-builder.config.cjs",
+    "verify:package": "node scripts/verify-package.cjs",
+    "dist:win": "electron-builder --win nsis --config electron-builder.config.cjs",
+    "dist:linux": "electron-builder --linux AppImage tar.gz --config electron-builder.config.cjs",
+    "dist:mac": "electron-builder --mac dmg zip --config electron-builder.config.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.1"
+  }
+}

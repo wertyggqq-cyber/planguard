@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (for example v0.3.0)"
+        description: "Release tag to build and publish (for example v0.5.0)"
         required: true
         type: string
 
@@ -15,8 +15,8 @@ permissions:
   contents: write
 
 jobs:
-  windows-installer:
-    name: Build Windows setup installer
+  windows-build:
+    name: Build Windows desktop app and CLI
     runs-on: windows-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -27,64 +27,52 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag && 'main' || github.ref }}
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Build standalone Windows executables
+      - name: Build CLI and Python backend
         run: |
           python -m pip install --upgrade pip pyinstaller
           python -m pip install .
-          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard --paths . packaging/windows_entry.py
-          python -m PyInstaller --clean --noconfirm --onefile --windowed --name PlanGuard-GUI --paths . packaging/windows_gui_entry.py
-          python -c "from pathlib import Path; assert Path('dist/PlanGuard-GUI.exe').is_file()"
-
-      - name: Smoke-test executable
-        shell: pwsh
-        run: |
-          $output = & ./dist/PlanGuard.exe --version
-          if ($LASTEXITCODE -ne 0 -or $output -notmatch "PlanGuard") {
-            throw "The packaged PlanGuard executable failed its version check."
-          }
-          & ./dist/PlanGuard.exe -help
-          if ($LASTEXITCODE -ne 0) {
-            throw "The packaged PlanGuard executable failed its help check."
-          }
-
-      - name: Install Inno Setup
-        run: choco install innosetup --yes --no-progress
-
-      - name: Compile setup installer
+          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard-CLI --paths . packaging/windows_entry.py
+          python -m PyInstaller --clean --noconfirm --onefile --console --name planguard-backend --paths . packaging/electron_backend_entry.py
+          if (-not (Test-Path "dist/planguard-backend.exe")) { throw "Python backend was not built." }
+          & ./dist/PlanGuard-CLI.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "CLI smoke test failed." }
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+      - name: Check desktop JavaScript
+        working-directory: desktop
+        run: npm run check
+      - name: Build Windows installer
+        working-directory: desktop
+        run: npm run dist:win
+      - name: Prepare Windows release files
         shell: pwsh
         run: |
           $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
           $tagVersion = $env:RELEASE_TAG -replace '^v', ''
-          if ($tagVersion -ne $version) {
-            throw "Tag version $tagVersion does not match package version $version."
-          }
-          $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6/ISCC.exe"
-          & $compiler "/DAppVersion=$version" "packaging/windows/PlanGuard.iss"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup failed to compile PlanGuard-Setup.exe."
-          }
-          if (-not (Test-Path "dist/PlanGuard-Setup.exe")) {
-            throw "PlanGuard-Setup.exe was not created."
-          }
-
+          if ($tagVersion -ne $version) { throw "Tag version $tagVersion does not match package version $version." }
+          $packageVersion = node -p "require('./desktop/package.json').version"
+          if ($packageVersion -ne $version) { throw "Desktop version $packageVersion does not match package version $version." }
+          New-Item -ItemType Directory -Force -Path "dist/release/windows" | Out-Null
+          Copy-Item "desktop/release/PlanGuard-Setup-$version.exe" "dist/release/windows/"
+          Copy-Item "dist/PlanGuard-CLI.exe" "dist/release/windows/"
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
           name: windows-build
-          path: |
-            dist/PlanGuard-Setup.exe
-            dist/PlanGuard.exe
-            dist/PlanGuard-GUI.exe
+          path: dist/release/windows/*
           if-no-files-found: error
 
   linux-build:
-    name: Build Linux CLI and GUI
+    name: Build Linux desktop app and CLI
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -95,42 +83,58 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag && 'main' || github.ref }}
-
-      - name: Install Tkinter build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-tk
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Build standalone Linux executables
+      - name: Build CLI and Python backend
         run: |
           python -m pip install --upgrade pip pyinstaller
           python -m pip install .
-          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard --paths . packaging/windows_entry.py
-          python -m PyInstaller --clean --noconfirm --onefile --windowed --name PlanGuard-GUI --paths . packaging/windows_gui_entry.py
-          mkdir -p package
-          cp dist/PlanGuard dist/PlanGuard-GUI package/
-          tar -czf dist/PlanGuard-linux-x86_64.tar.gz -C package .
-
-      - name: Smoke-test Linux CLI
+          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard-CLI --paths . packaging/windows_entry.py
+          python -m PyInstaller --clean --noconfirm --onefile --console --name planguard-backend --paths . packaging/electron_backend_entry.py
+          ./dist/PlanGuard-CLI --version
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+      - name: Check desktop JavaScript
+        working-directory: desktop
+        run: npm run check
+      - name: Build Linux packages
+        working-directory: desktop
+        run: npm run dist:linux
+      - name: Prepare Linux release files
         run: |
-          ./dist/PlanGuard --version
-          ./dist/PlanGuard -help
-
+          VERSION="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+          TAG_VERSION="${RELEASE_TAG#v}"
+          test "$TAG_VERSION" = "$VERSION"
+          test "$(node -p "require('./desktop/package.json').version")" = "$VERSION"
+          mkdir -p dist/release/linux
+          cp "desktop/release/PlanGuard-$VERSION-x64.AppImage" dist/release/linux/
+          cp "desktop/release/PlanGuard-$VERSION-x64.tar.gz" dist/release/linux/
+          cp dist/PlanGuard-CLI dist/release/linux/
       - name: Upload Linux build
         uses: actions/upload-artifact@v4
         with:
           name: linux-build
-          path: dist/PlanGuard-linux-x86_64.tar.gz
+          path: dist/release/linux/*
           if-no-files-found: error
 
   macos-build:
-    name: Build macOS CLI and GUI
-    runs-on: macos-latest
+    name: Build macOS desktop app and CLI (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26-intel
+            arch: x64
+          - runner: macos-latest
+            arch: arm64
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
@@ -140,39 +144,51 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag && 'main' || github.ref }}
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Build standalone macOS CLI and GUI app
+      - name: Build CLI and Python backend
         run: |
           python -m pip install --upgrade pip pyinstaller
           python -m pip install .
-          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard --paths . packaging/windows_entry.py
-          python -m PyInstaller --clean --noconfirm --windowed --name PlanGuard-GUI --paths . packaging/windows_gui_entry.py
-          mkdir -p package
-          cp dist/PlanGuard package/
-          ditto dist/PlanGuard-GUI.app package/PlanGuard-GUI.app
-          ditto -c -k --sequesterRsrc --keepParent package dist/PlanGuard-macos.zip
-
-      - name: Smoke-test macOS CLI
+          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard-CLI --paths . packaging/windows_entry.py
+          python -m PyInstaller --clean --noconfirm --onefile --console --name planguard-backend --paths . packaging/electron_backend_entry.py
+          ./dist/PlanGuard-CLI --version
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+      - name: Check desktop JavaScript
+        working-directory: desktop
+        run: npm run check
+      - name: Build macOS packages
+        working-directory: desktop
+        run: npm run dist:mac -- --${{ matrix.arch }}
+      - name: Prepare macOS release files
         run: |
-          ./dist/PlanGuard --version
-          ./dist/PlanGuard -help
-
+          VERSION="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+          TAG_VERSION="${RELEASE_TAG#v}"
+          test "$TAG_VERSION" = "$VERSION"
+          test "$(node -p "require('./desktop/package.json').version")" = "$VERSION"
+          mkdir -p "dist/release/macos/${{ matrix.arch }}"
+          cp "desktop/release/PlanGuard-$VERSION-${{ matrix.arch }}.dmg" "dist/release/macos/${{ matrix.arch }}/"
+          cp "desktop/release/PlanGuard-$VERSION-${{ matrix.arch }}.zip" "dist/release/macos/${{ matrix.arch }}/"
+          cp dist/PlanGuard-CLI "dist/release/macos/${{ matrix.arch }}/"
       - name: Upload macOS build
         uses: actions/upload-artifact@v4
         with:
-          name: macos-build
-          path: dist/PlanGuard-macos.zip
+          name: macos-${{ matrix.arch }}-build
+          path: dist/release/macos/${{ matrix.arch }}/*
           if-no-files-found: error
 
   release:
     name: Test, package, and publish
     needs:
-      - windows-installer
+      - windows-build
       - linux-build
       - macos-build
     runs-on: ubuntu-latest
@@ -183,49 +199,71 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag && 'main' || github.ref }}
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Verify that the tag matches the package version
-        run: |
-          python -c "import os, tomllib; version = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; tag = os.environ['RELEASE_TAG'].removeprefix('v'); assert tag == version, f'Tag {tag} does not match package version {version}'"
-
-      - name: Install build and test dependencies
+      - name: Verify version and run test suite
         run: |
           python -m pip install --upgrade pip build pytest
           python -m pip install -e ".[test]"
-
-      - name: Run test suite
-        run: python -m pytest -q
-
-      - name: Build wheel
-        run: python -m build --wheel
-
-      - name: Package wheel for stable release download URL
+          python - <<'PY'
+          import tomllib
+          from planguard import __version__
+          with open("pyproject.toml", "rb") as stream:
+              package_version = tomllib.load(stream)["project"]["version"]
+          tag_version = "${{ env.RELEASE_TAG }}".removeprefix("v")
+          assert tag_version == package_version, f"Tag {tag_version} does not match package version {package_version}"
+          assert __version__ == package_version, f"Runtime version {__version__} does not match package version {package_version}"
+          PY
+          python -m pytest -q
+      - name: Build Python wheel archive
         run: |
+          python -m build --wheel
           python -c "import glob, zipfile; from pathlib import Path; wheels = glob.glob('dist/*.whl'); assert len(wheels) == 1, f'Expected one wheel, found: {wheels}'; archive = zipfile.ZipFile('dist/planguard-package.zip', 'w', zipfile.ZIP_DEFLATED); archive.write(wheels[0], Path(wheels[0]).name); archive.close()"
-
       - name: Download Windows build
         uses: actions/download-artifact@v4
         with:
           name: windows-build
-          path: dist/windows
-
+          path: dist/release/windows
       - name: Download Linux build
         uses: actions/download-artifact@v4
         with:
           name: linux-build
-          path: dist/linux
-
-      - name: Download macOS build
+          path: dist/release/linux
+      - name: Download macOS Intel build
         uses: actions/download-artifact@v4
         with:
-          name: macos-build
-          path: dist/macos
-
+          name: macos-x64-build
+          path: dist/release/macos/x64
+      - name: Download macOS Apple Silicon build
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-build
+          path: dist/release/macos/arm64
+      - name: Verify all release files exist
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          required = [
+              "dist/release/windows/PlanGuard-Setup-0.5.0.exe",
+              "dist/release/windows/PlanGuard-CLI.exe",
+              "dist/release/linux/PlanGuard-0.5.0-x64.AppImage",
+              "dist/release/linux/PlanGuard-0.5.0-x64.tar.gz",
+              "dist/release/linux/PlanGuard-CLI",
+              "dist/release/macos/x64/PlanGuard-0.5.0-x64.dmg",
+              "dist/release/macos/x64/PlanGuard-0.5.0-x64.zip",
+              "dist/release/macos/x64/PlanGuard-CLI",
+              "dist/release/macos/arm64/PlanGuard-0.5.0-arm64.dmg",
+              "dist/release/macos/arm64/PlanGuard-0.5.0-arm64.zip",
+              "dist/release/macos/arm64/PlanGuard-CLI",
+              "dist/planguard-package.zip",
+          ]
+          missing = [item for item in required if not Path(item).is_file()]
+          if missing:
+              raise SystemExit("Missing release files: " + ", ".join(missing))
+          print("All release files are present.")
+          PY
       - name: Publish GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
@@ -236,11 +274,8 @@ jobs:
           make_latest: true
           fail_on_unmatched_files: true
           files: |
-            dist/windows/PlanGuard-Setup.exe
-            dist/windows/PlanGuard.exe
-            dist/windows/PlanGuard-GUI.exe
-            dist/linux/PlanGuard-linux-x86_64.tar.gz
-            dist/macos/PlanGuard-macos.zip
+            dist/release/windows/*
+            dist/release/linux/*
+            dist/release/macos/x64/*
+            dist/release/macos/arm64/*
             dist/planguard-package.zip
-            install.ps1
-            install.sh

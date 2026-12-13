@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "planguard"
-version = "0.4.0"
+version = "0.5.0"
 description = "AI agent supervisor for validating code changes against project plans"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,7 +24,6 @@ test = ["pytest>=7"]
 
 [project.scripts]
 planguard = "planguard.cli:main"
-planguard-gui = "planguard.gui:main"
 
 [tool.setuptools.packages.find]
 include = ["planguard*"]

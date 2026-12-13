@@ -770,10 +770,24 @@ def validate_protected_paths(
                 continue
 
             for entry in record.get("entries", []):
-                if not isinstance(entry, dict) or entry.get("kind") != "file":
+                if not isinstance(entry, dict) or entry.get("kind") not in {"file", "directory"}:
                     continue
                 relative = str(entry.get("path") or "")
                 expected_backup = (Path("files") / Path(relative)).as_posix()
+                if entry.get("kind") == "directory":
+                    try:
+                        backup_directory = _safe_snapshot_path(snapshot_root, expected_backup)
+                        directory_valid = backup_directory.is_dir() and not backup_directory.is_symlink()
+                    except (OSError, ValueError, RuntimeError):
+                        directory_valid = False
+                    if not directory_valid:
+                        issues.append({
+                            "level": "error", "code": "protection_backup_directory_missing",
+                            "file": relative, "task_id": trusted_task_id,
+                            "task_title": record.get("title", ""),
+                            "restore_available": False, "kind": "directory",
+                        })
+                    continue
                 if entry.get("backup") != expected_backup:
                     issues.append({
                         "level": "error", "code": "protection_backup_path_invalid",

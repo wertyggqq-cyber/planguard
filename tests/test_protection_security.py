@@ -119,3 +119,26 @@ def test_validation_reports_parent_symlink_and_restore_fails_closed(tmp_path):
 
     with pytest.raises(ValueError, match="symbolic-link parent"):
         restore_protected_path(project, "1.1", "src/app.py", storage_dir=storage)
+
+
+def test_directory_restore_preflights_all_backups_before_writing(tmp_path):
+    project = tmp_path / "project"
+    source = project / "src"
+    source.mkdir(parents=True)
+    (source / "a.py").write_text("original a", encoding="utf-8")
+    (source / "b.py").write_text("original b", encoding="utf-8")
+    storage = tmp_path / "state"
+
+    snapshot = _snapshot(project, storage, "1.1", "src")
+    file_entry = next(item for item in snapshot["entries"] if item["path"] == "src/b.py")
+    backup = storage / snapshot["snapshot"] / file_entry["backup"]
+    backup.write_text("tampered backup", encoding="utf-8")
+
+    (source / "a.py").write_text("modified a", encoding="utf-8")
+    (source / "b.py").write_text("modified b", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Snapshot integrity check failed"):
+        restore_protected_path(project, "1.1", "src", storage_dir=storage)
+
+    assert (source / "a.py").read_text(encoding="utf-8") == "modified a"
+    assert (source / "b.py").read_text(encoding="utf-8") == "modified b"

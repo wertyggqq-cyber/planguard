@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 const os = require("node:os");
+const crypto = require("node:crypto");
 
 let mainWindow = null;
 let backendProcess = null;
@@ -168,6 +169,17 @@ async function requestBackend(method, payload = {}) {
   });
 }
 
+function withProtectionStorage(payload) {
+  if (!payload || typeof payload !== "object" || typeof payload.project_dir !== "string") {
+    return payload;
+  }
+  const projectPath = path.resolve(payload.project_dir);
+  const normalizedPath = process.platform === "win32" ? projectPath.toLowerCase() : projectPath;
+  const projectKey = crypto.createHash("sha256").update(normalizedPath, "utf8").digest("hex");
+  const protectionDir = path.join(app.getPath("userData"), "protection", projectKey);
+  return { ...payload, protection_dir: protectionDir };
+}
+
 function registerIpcHandlers() {
   ipcMain.handle("app:info", () => ({
     version: app.getVersion(),
@@ -201,11 +213,15 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("plan:load", (_event, payload) => requestBackend("load_project", payload));
-  ipcMain.handle("plan:validate", (_event, payload) => requestBackend("validate_project", payload));
+  ipcMain.handle("plan:validate", (_event, payload) =>
+    requestBackend("validate_project", withProtectionStorage(payload)));
   ipcMain.handle("plan:create", (_event, payload) => requestBackend("create_plan", payload));
-  ipcMain.handle("plan:save", (_event, payload) => requestBackend("save_plan", payload));
-  ipcMain.handle("plan:task-status", (_event, payload) => requestBackend("set_task_status", payload));
-  ipcMain.handle("protection:restore", (_event, payload) => requestBackend("restore_protected_path", payload));
+  ipcMain.handle("plan:save", (_event, payload) =>
+    requestBackend("save_plan", withProtectionStorage(payload)));
+  ipcMain.handle("plan:task-status", (_event, payload) =>
+    requestBackend("set_task_status", withProtectionStorage(payload)));
+  ipcMain.handle("protection:restore", (_event, payload) =>
+    requestBackend("restore_protected_path", withProtectionStorage(payload)));
 
   ipcMain.handle("plan:open", async (_event, input) => {
     if (!input || typeof input !== "object" || typeof input.planFile !== "string") {

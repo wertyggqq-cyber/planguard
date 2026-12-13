@@ -273,3 +273,23 @@ def test_new_files_and_folders_inside_protected_folder_are_reported(tmp_path):
     codes = {item["code"] for item in result["issues"]}
     assert "protected_folder_added" in codes
     assert "protected_file_added" in codes
+
+
+def test_load_project_reports_required_path_readiness(tmp_path):
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text(
+        "## Stage\n- [ ] Build app [files: src/app.py, assets/]\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("print('ok')", encoding="utf-8")
+
+    result = electron_backend.dispatch(
+        "load_project",
+        {"project_dir": str(tmp_path), "plan_file": str(plan)},
+    )
+
+    task = result["tasks"][0]
+    assert task["paths_present"] is False
+    assert task["missing_paths"] == ["assets/"]
+    assert task["paths_required"] == 2

@@ -264,3 +264,23 @@ def test_all_commands_default_to_plan_txt():
     for args in commands:
         parsed = parser.parse_args(args)
         assert parsed.plan == "PLAN.txt"
+
+
+
+def test_git_scan_excludes_internal_planguard_metadata(tmp_path, monkeypatch):
+    outputs = {
+        "status": "?? .planguard/protected.json\0?? src/new.py\0",
+        "tracked": "src/old.py\0",
+    }
+
+    def fake_git_output(args, _root):
+        if args[:2] == ["status", "--porcelain=v1"]:
+            return outputs["status"]
+        if args[:2] == ["ls-files", "-z"]:
+            return outputs["tracked"]
+        raise AssertionError("Unexpected Git command: " + " ".join(args))
+
+    monkeypatch.setattr(cli, "_git_output", fake_git_output)
+
+    entries = cli.get_git_change_entries(tmp_path)
+    assert {item["path"] for item in entries} == {"src/new.py"}

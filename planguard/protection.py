@@ -288,8 +288,17 @@ def _load_state(
     signature = data.get("integrity")
     if signature is None:
         if integrity_key_file is not None:
-            # Existing v0.6.x manifests predate authentication. Keep their
-            # entries visible, but require a fresh task snapshot before restore.
+            try:
+                _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+            except RuntimeError as exc:
+                if "integrity key is missing" not in str(exc):
+                    raise
+            else:
+                raise RuntimeError(
+                    "Protection manifest authentication metadata is missing while its integrity key exists."
+                )
+            # Existing pre-authentication manifests are accepted only when no
+            # key has ever been established for this project. They remain untrusted.
             data["_planguard_legacy_unsealed"] = True
             data["untrusted_tasks"] = sorted(str(task_id) for task_id in data["tasks"])
         return data

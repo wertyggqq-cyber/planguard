@@ -191,3 +191,32 @@ def test_absolute_windows_plan_paths_match_relative_changed_files():
         True,
         "Все файлы задачи присутствуют в списке изменений",
     )
+
+
+def test_deleted_planned_paths_generate_a_specific_warning():
+    validator = PlanValidator([
+        {"id": "2.1", "title": "Create assets folder", "done": False, "files": ["assets/"]}
+    ])
+
+    issues = validator.validate_changes(
+        ["assets"],
+        change_statuses={"assets": "deleted"},
+        path_kinds={"assets": "directory"},
+    )
+
+    assert len(issues) == 1
+    assert issues[0].code == "planned_path_deleted"
+    assert issues[0].task_id == "2.1"
+
+
+def test_unplanned_deleted_directories_are_reported():
+    validator = PlanValidator([])
+
+    issues = validator.validate_changes(
+        ["cache"],
+        change_statuses={"cache": "deleted"},
+        path_kinds={"cache": "directory"},
+    )
+
+    assert len(issues) == 1
+    assert issues[0].code == "unplanned_path_deleted"

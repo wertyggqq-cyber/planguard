@@ -437,3 +437,39 @@ def test_validate_reports_done_task_with_missing_paths_and_no_snapshot(tmp_path)
     assert issue["missing_paths"] == ["missing.py"]
     assert issue["task_id"] == "1.1"
     assert not (protection_dir / "protected.json").exists()
+
+
+def test_validate_project_uses_external_key_to_authenticate_manifest(tmp_path):
+    import json
+
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text(
+        "## Stage\n- [x] Protect app [files: app.py]\n",
+        encoding="utf-8",
+    )
+    (project / "app.py").write_text("print('safe')", encoding="utf-8")
+    protection_dir = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    payload = {
+        "project_dir": str(project),
+        "plan_file": str(plan),
+        "mode": "nogit",
+        "protection_dir": str(protection_dir),
+        "protection_key_file": str(key_file),
+    }
+
+    first = electron_backend.dispatch("validate_project", payload)
+    assert key_file.is_file()
+    assert (protection_dir / "protected.json").is_file()
+    assert not any(issue["code"] == "protection_manifest_untrusted" for issue in first["issues"])
+
+    manifest_path = protection_dir / "protected.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["tasks"]["1.1"]["title"] = "Changed without key"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    import pytest
+    with pytest.raises(RuntimeError, match="manifest integrity check failed"):
+        electron_backend.dispatch("validate_project", payload)

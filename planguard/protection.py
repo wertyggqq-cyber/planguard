@@ -18,7 +18,7 @@ from typing import Any
 
 STATE_DIR = ".planguard"
 STATE_FILE = "protected.json"
-IGNORED_DIRS = {".git", ".planguard", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+IGNORED_DIRS = {".git", ".planguard", "node_modules", "__pycache__", ".venv", "venv"}
 
 
 def _inside_project(project: Path, value: str) -> tuple[Path, str]:

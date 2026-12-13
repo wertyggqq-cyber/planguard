@@ -721,11 +721,11 @@ def ensure_task_snapshots(
         saved_tasks.pop(task_id, None)
     if stale_ids:
         if not state.get("_planguard_legacy_unsealed"):
-            state["untrusted_tasks"] = sorted(
-                _manifest_untrusted_tasks(state).difference(stale_ids)
-            )
+            untrusted_before = _manifest_untrusted_tasks(state)
+            baseline_replaced_before = _manifest_baseline_replaced_tasks(state)
+            state["untrusted_tasks"] = sorted(untrusted_before.difference(stale_ids))
             state["baseline_replaced_tasks"] = sorted(
-                _manifest_baseline_replaced_tasks(state).difference(stale_ids)
+                baseline_replaced_before.difference(stale_ids)
             )
         _write_state(project, state, storage_dir, integrity_key_file)
 
@@ -812,11 +812,11 @@ def remove_task_protection(
     task_key = str(task_id)
     state.get("tasks", {}).pop(task_key, None)
     if not state.get("_planguard_legacy_unsealed"):
-        state["untrusted_tasks"] = sorted(
-            _manifest_untrusted_tasks(state).difference({task_key})
-        )
+        untrusted_before = _manifest_untrusted_tasks(state)
+        baseline_replaced_before = _manifest_baseline_replaced_tasks(state)
+        state["untrusted_tasks"] = sorted(untrusted_before.difference({task_key}))
         state["baseline_replaced_tasks"] = sorted(
-            _manifest_baseline_replaced_tasks(state).difference({task_key})
+            baseline_replaced_before.difference({task_key})
         )
     _write_state(project, state, storage_dir, integrity_key_file)
 

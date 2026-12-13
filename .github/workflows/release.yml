@@ -247,19 +247,23 @@ jobs:
           path: dist/release/macos/arm64
       - name: Verify all release files exist
         run: |
-          python - <<'PY'
+          VERSION="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+          python - "$VERSION" <<'PY'
+          import sys
           from pathlib import Path
+
+          version = sys.argv[1]
           required = [
-              "dist/release/windows/PlanGuard-Setup-0.5.0.exe",
+              f"dist/release/windows/PlanGuard-Setup-{version}.exe",
               "dist/release/windows/PlanGuard-CLI.exe",
-              "dist/release/linux/PlanGuard-0.5.0-x64.AppImage",
-              "dist/release/linux/PlanGuard-0.5.0-x64.tar.gz",
+              f"dist/release/linux/PlanGuard-{version}-x64.AppImage",
+              f"dist/release/linux/PlanGuard-{version}-x64.tar.gz",
               "dist/release/linux/PlanGuard-CLI",
-              "dist/release/macos/x64/PlanGuard-0.5.0-x64.dmg",
-              "dist/release/macos/x64/PlanGuard-0.5.0-x64.zip",
+              f"dist/release/macos/x64/PlanGuard-{version}-x64.dmg",
+              f"dist/release/macos/x64/PlanGuard-{version}-x64.zip",
               "dist/release/macos/x64/PlanGuard-CLI",
-              "dist/release/macos/arm64/PlanGuard-0.5.0-arm64.dmg",
-              "dist/release/macos/arm64/PlanGuard-0.5.0-arm64.zip",
+              f"dist/release/macos/arm64/PlanGuard-{version}-arm64.dmg",
+              f"dist/release/macos/arm64/PlanGuard-{version}-arm64.zip",
               "dist/release/macos/arm64/PlanGuard-CLI",
               "dist/planguard-package.zip",
           ]

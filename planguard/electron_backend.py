@@ -18,6 +18,7 @@ from .cli import (
 from .parser import PlanParser
 from .protection import (
     create_task_snapshot,
+    ensure_task_snapshots,
     remove_task_protection,
     restore_protected_path,
     validate_protected_paths,
@@ -128,6 +129,9 @@ def _validate_project(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
     protection_dir = _protection_storage(payload, project)
+    snapshot_issues = ensure_task_snapshots(
+        project, loaded["tasks"], storage_dir=protection_dir
+    )
     protected_issues = validate_protected_paths(
         project, loaded["tasks"], storage_dir=protection_dir
     )
@@ -151,7 +155,7 @@ def _validate_project(payload: dict[str, Any]) -> dict[str, Any]:
             "kind": path_kinds.get(issue.file, "file"),
         }
         for issue in issues
-    ] + protected_issues
+    ] + snapshot_issues + protected_issues
     errors = sum(item["level"] == ValidationResult.ERROR.value for item in issue_items)
     warnings = sum(item["level"] == ValidationResult.WARNING.value for item in issue_items)
 

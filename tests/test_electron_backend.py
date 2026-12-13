@@ -486,3 +486,26 @@ def test_validate_project_uses_external_key_to_authenticate_manifest(tmp_path):
     import pytest
     with pytest.raises(RuntimeError, match="manifest integrity check failed"):
         electron_backend.dispatch("validate_project", payload)
+
+
+def test_passive_validation_does_not_create_integrity_key_parent(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text("## Stage\\n- [ ] Add app [files: app.py]\\n", encoding="utf-8")
+    (project / "app.py").write_text("print('ok')", encoding="utf-8")
+    protection_dir = tmp_path / "user-data" / "protection" / "project-key"
+    key_file = tmp_path / "user-data" / "protection-keys" / "nested" / "project.key"
+
+    electron_backend.dispatch(
+        "validate_project",
+        {
+            "project_dir": str(project),
+            "plan_file": str(plan),
+            "mode": "nogit",
+            "protection_dir": str(protection_dir),
+            "protection_key_file": str(key_file),
+        },
+    )
+
+    assert not key_file.parent.exists()

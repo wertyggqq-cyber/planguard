@@ -47,6 +47,31 @@ def _load_project(payload: dict[str, Any]) -> dict[str, Any]:
     tasks = PlanParser().parse(plan_text)
     if not tasks:
         raise ValueError("No tasks were found in the selected plan file.")
+    for task in tasks:
+        missing_paths = []
+        required_paths = task.get("files") or []
+        for value in required_paths:
+            raw_path = str(value).strip()
+            candidate = Path(raw_path).expanduser()
+            candidate = candidate if candidate.is_absolute() else project / candidate
+            if candidate.is_symlink():
+                missing_paths.append(raw_path)
+                continue
+            resolved = candidate.resolve()
+            try:
+                resolved.relative_to(project)
+            except ValueError:
+                missing_paths.append(raw_path)
+                continue
+            expects_directory = raw_path.endswith(("/", "\\"))
+            if not resolved.exists() or (expects_directory and not resolved.is_dir()):
+                missing_paths.append(raw_path)
+            elif not (resolved.is_file() or resolved.is_dir()):
+                missing_paths.append(raw_path)
+        task["paths_present"] = not missing_paths
+        task["missing_paths"] = missing_paths
+        task["paths_required"] = len(required_paths)
+
     summary = PlanValidator(tasks, base_dir=project).get_task_status_summary()
     return {
         "version": __version__,

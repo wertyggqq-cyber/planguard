@@ -258,6 +258,12 @@ if (!hasLock) {
   app.whenReady().then(async () => {
     try {
       await startBackend();
+      const backendInfo = await requestBackend("get_version");
+      if (backendInfo.version !== app.getVersion()) {
+        throw new Error(
+          "Desktop/backend version mismatch: " + app.getVersion() + " vs " + backendInfo.version
+        );
+      }
       createWindow();
     } catch (error) {
       await dialog.showMessageBox({

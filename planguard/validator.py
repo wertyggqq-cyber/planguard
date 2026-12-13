@@ -21,6 +21,8 @@ class ValidationIssue:
     message: str
     file: str = ""
     task_id: str = ""
+    code: str = ""
+    task_title: str = ""
 
 
 def normalize_file_path(path: str) -> str:
@@ -60,26 +62,43 @@ class PlanValidator:
     def _build_file_task_map(self) -> None:
         """Build a map from file paths to their related tasks."""
         self.file_to_tasks: Dict[str, List[Dict]] = {}
+        self.directory_to_tasks: Dict[str, List[Dict]] = {}
         for task in self.tasks:
             for file in task.get("files", []):
+                raw_path = str(file).strip().replace("\\", "/")
                 normalized = self._normalize_plan_file(file)
-                if normalized:
-                    self.file_to_tasks.setdefault(normalized, []).append(task)
+                if not normalized:
+                    continue
+                target = self.directory_to_tasks if raw_path.endswith("/") else self.file_to_tasks
+                target.setdefault(normalized, []).append(task)
+
+    def _related_tasks_for_path(self, path: str) -> List[Dict]:
+        """Match exact file paths and descendants of explicitly declared folders."""
+        related = list(self.file_to_tasks.get(path, []))
+        for directory, tasks in self.directory_to_tasks.items():
+            if path == directory or path.startswith(directory.rstrip("/") + "/"):
+                related.extend(tasks)
+        unique = []
+        seen = set()
+        for task in related:
+            identity = id(task)
+            if identity not in seen:
+                seen.add(identity)
+                unique.append(task)
+        return unique
 
     def validate_changes(
         self,
         changed_files: List[str],
         check_unrelated: bool = True,
         check_regression: bool = True,
+        change_statuses: Dict[str, str] | None = None,
+        path_kinds: Dict[str, str] | None = None,
     ) -> List[ValidationIssue]:
-        """
-        Validate a list of changed files.
-
-        Файл считается потенциальной регрессией, только если все связанные
-        с ним задачи уже отмечены выполненными. Если есть открытая задача,
-        тот же файл может изменяться в рамках её выполнения.
-        """
+        """Validate changed paths, including deletions and directory entries."""
         issues: List[ValidationIssue] = []
+        change_statuses = change_statuses or {}
+        path_kinds = path_kinds or {}
         unique_files = list(dict.fromkeys(
             normalized
             for file in changed_files
@@ -87,27 +106,58 @@ class PlanValidator:
         ))
 
         for file in unique_files:
-            related_tasks = self.file_to_tasks.get(file)
+            related_tasks = self._related_tasks_for_path(file)
+            status = change_statuses.get(file)
+            kind = path_kinds.get(file, "file")
+            path_label = "Папка" if kind == "directory" else "Файл"
+
+            if status == "deleted":
+                if related_tasks:
+                    task = related_tasks[0]
+                    issues.append(ValidationIssue(
+                        level=ValidationResult.WARNING,
+                        message=f"{path_label} '{file}' удалена, хотя указана в плане",
+                        file=file,
+                        task_id=task.get("id", ""),
+                        code="planned_path_deleted",
+                        task_title=str(task.get("title", "")),
+                    ))
+                elif check_unrelated:
+                    issues.append(ValidationIssue(
+                        level=ValidationResult.WARNING,
+                        message=f"Удалена не указанная в плане {path_label.lower()}: '{file}'",
+                        file=file,
+                        code="unplanned_path_deleted",
+                    ))
+                continue
+
             if not related_tasks:
                 if check_unrelated:
                     issues.append(ValidationIssue(
                         level=ValidationResult.WARNING,
-                        message=f"Файл '{file}' не указан ни в одной задаче плана",
+                        message=f"{path_label} '{file}' не указана ни в одной задаче плана",
                         file=file,
+                        code="unplanned_directory" if kind == "directory" else "unplanned_file",
                     ))
                 continue
 
-            if check_regression and all(task.get("done", False) for task in related_tasks):
+            if (
+                check_regression
+                and status != "present"
+                and all(task.get("done", False) for task in related_tasks)
+            ):
                 completed_task = related_tasks[0]
                 issues.append(ValidationIssue(
                     level=ValidationResult.WARNING,
                     message=(
-                        f"Файл '{file}' относится к выполненной задаче "
+                        f"{path_label} '{file}' относится к выполненной задаче "
                         f"#{completed_task.get('id', '?')} "
                         f"'{completed_task.get('title', '')}'. Возможна регрессия!"
                     ),
                     file=file,
                     task_id=completed_task.get("id", ""),
+                    code="completed_task_regression",
+                    task_title=str(completed_task.get("title", "")),
                 ))
 
         return issues

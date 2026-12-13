@@ -11,6 +11,7 @@ def test_unrelated_files_generate_one_warning_each():
     assert len(issues) == 2
     assert all(issue.level is ValidationResult.WARNING for issue in issues)
     assert [issue.file for issue in issues] == ["notes.txt", "scripts/run.py"]
+    assert all(issue.code == "unplanned_file" for issue in issues)
 
 
 def test_unrelated_file_check_can_be_disabled():
@@ -37,6 +38,8 @@ def test_changes_to_files_of_completed_tasks_warn_about_regression():
     assert issues[0].level is ValidationResult.WARNING
     assert issues[0].task_id == "1.1"
     assert issues[0].file == "config.toml"
+    assert issues[0].code == "completed_task_regression"
+    assert issues[0].task_title == "Добавить конфиг"
 
 
 def test_open_related_task_suppresses_regression_warning():
@@ -188,3 +191,71 @@ def test_absolute_windows_plan_paths_match_relative_changed_files():
         True,
         "Все файлы задачи присутствуют в списке изменений",
     )
+
+
+def test_deleted_planned_paths_generate_a_specific_warning():
+    validator = PlanValidator([
+        {"id": "2.1", "title": "Create assets folder", "done": False, "files": ["assets/"]}
+    ])
+
+    issues = validator.validate_changes(
+        ["assets"],
+        change_statuses={"assets": "deleted"},
+        path_kinds={"assets": "directory"},
+    )
+
+    assert len(issues) == 1
+    assert issues[0].code == "planned_path_deleted"
+    assert issues[0].task_id == "2.1"
+
+
+def test_unplanned_deleted_directories_are_reported():
+    validator = PlanValidator([])
+
+    issues = validator.validate_changes(
+        ["cache"],
+        change_statuses={"cache": "deleted"},
+        path_kinds={"cache": "directory"},
+    )
+
+    assert len(issues) == 1
+    assert issues[0].code == "unplanned_path_deleted"
+
+
+
+def test_planned_folder_covers_nested_files_and_directories():
+    validator = PlanValidator([
+        {"id": "1.1", "title": "Prepare assets", "done": False, "files": ["assets/"]}
+    ])
+
+    issues = validator.validate_changes(
+        ["assets", "assets/logo.svg", "assets/icons"],
+        change_statuses={
+            "assets": "added",
+            "assets/logo.svg": "added",
+            "assets/icons": "added",
+        },
+        path_kinds={
+            "assets": "directory",
+            "assets/logo.svg": "file",
+            "assets/icons": "directory",
+        },
+    )
+
+    assert issues == []
+
+
+def test_deleted_file_inside_planned_folder_is_not_unplanned():
+    validator = PlanValidator([
+        {"id": "1.1", "title": "Prepare assets", "done": False, "files": ["assets/"]}
+    ])
+
+    issues = validator.validate_changes(
+        ["assets/deleted.svg"],
+        change_statuses={"assets/deleted.svg": "deleted"},
+        path_kinds={"assets/deleted.svg": "file"},
+    )
+
+    assert len(issues) == 1
+    assert issues[0].code == "planned_path_deleted"
+    assert issues[0].task_id == "1.1"

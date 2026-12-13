@@ -3,6 +3,7 @@
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -138,6 +139,8 @@ def _validate(
                     "message": issue.message,
                     "file": issue.file,
                     "task_id": issue.task_id,
+                    "code": issue.code,
+                    "task_title": issue.task_title,
                 }
                 for issue in issues
             ],
@@ -184,24 +187,117 @@ def _report_error(message: str, exit_code: int, json_output: bool = False) -> in
     return exit_code
 
 
-def get_local_files(root: Path, plan_path: Path) -> List[str]:
-    """Return directory files to validate when Git is not used."""
+def get_local_entries(root: Path, plan_path: Path) -> List[dict]:
+    """Return project files and directories for No-Git validation."""
     ignored_dirs = {
         ".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache",
-        ".mypy_cache", ".ruff_cache", ".tox", "node_modules", "dist", "build",
+        ".mypy_cache", ".ruff_cache", ".tox", "node_modules", ".planguard",
     }
-    plan_resolved = plan_path.resolve()
-    files = []
-    for path in root.rglob("*"):
-        if not path.is_file() or path.is_symlink():
+    # Build/output folders are visible as paths but not recursively scanned.
+    # This still detects an unexpected folder without walking huge build trees.
+    pruned_dirs = {"dist", "build"}
+    root = Path(root).resolve()
+    plan_resolved = Path(plan_path).resolve()
+    entries = []
+
+    for current, directories, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        visible_directories = sorted(
+            name for name in directories
+            if name not in ignored_dirs
+            and not (current_path / name).is_symlink()
+        )
+        for name in visible_directories:
+            path = current_path / name
+            entries.append({"path": path.relative_to(root).as_posix(), "kind": "directory", "status": "present"})
+        directories[:] = [name for name in visible_directories if name not in pruned_dirs]
+        for name in filenames:
+            path = current_path / name
+            if path.is_symlink() or path.resolve() == plan_resolved or path.suffix == ".pyc":
+                continue
+            entries.append({"path": path.relative_to(root).as_posix(), "kind": "file", "status": "present"})
+
+    return sorted(entries, key=lambda item: (item["path"].casefold(), item["kind"]))
+
+
+def get_local_files(root: Path, plan_path: Path) -> List[str]:
+    """Return project files (excluding directories) for CLI compatibility."""
+    return [
+        item["path"] for item in get_local_entries(root, plan_path)
+        if item["kind"] == "file"
+    ]
+
+
+def get_git_change_entries(root: Path) -> List[dict]:
+    """Return Git working-tree changes with status and inferred new/deleted directories."""
+    root = Path(root).resolve()
+    output = _git_output(
+        ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        root,
+    )
+    tokens = output.split("\0")
+    entries = {}
+    index = 0
+
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if not token:
             continue
-        relative = path.relative_to(root)
-        if any(part in ignored_dirs for part in relative.parts[:-1]):
+        if len(token) < 4:
             continue
-        if path.resolve() == plan_resolved or path.suffix == ".pyc":
+
+        status_code = token[:2]
+        path = token[3:].replace("\\", "/")
+        if not path:
             continue
-        files.append(relative.as_posix())
-    return sorted(files)
+
+        if "R" in status_code or "C" in status_code:
+            entries[path] = {"path": path, "kind": "file", "status": "added"}
+            if index < len(tokens) and tokens[index]:
+                old_path = tokens[index].replace("\\", "/")
+                entries[old_path] = {"path": old_path, "kind": "file", "status": "deleted"}
+                index += 1
+            continue
+
+        if "D" in status_code:
+            status = "deleted"
+        elif "A" in status_code or status_code == "??":
+            status = "added"
+        elif "?" in status_code:
+            status = "added"
+        else:
+            status = "modified"
+        entries[path] = {"path": path, "kind": "file", "status": status}
+
+    # .planguard is reserved for local recovery metadata and must never appear
+    # as a user change, even in repositories that do not ignore it.
+    entries = {
+        path: item for path, item in entries.items()
+        if path.split("/", 1)[0] != ".planguard"
+    }
+
+    tracked_output = _git_output(["ls-files", "-z"], root)
+    tracked_dirs = set()
+    for tracked in (item for item in tracked_output.split("\0") if item):
+        parent = Path(tracked.replace("\\", "/")).parent
+        while str(parent) not in {".", ""}:
+            tracked_dirs.add(parent.as_posix())
+            parent = parent.parent
+
+    expanded = dict(entries)
+    for item in list(entries.values()):
+        parent = Path(item["path"]).parent
+        while str(parent) not in {".", ""}:
+            parent_name = parent.as_posix()
+            absolute = root / Path(parent_name)
+            if item["status"] == "added" and parent_name not in tracked_dirs and absolute.is_dir():
+                expanded.setdefault(parent_name, {"path": parent_name, "kind": "directory", "status": "added"})
+            elif item["status"] == "deleted" and not absolute.exists():
+                expanded.setdefault(parent_name, {"path": parent_name, "kind": "directory", "status": "deleted"})
+            parent = parent.parent
+
+    return sorted(expanded.values(), key=lambda item: (item["path"].casefold(), item["kind"]))
 
 
 def cmd_verify(args) -> int:

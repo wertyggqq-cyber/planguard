@@ -8,3 +8,4 @@ dist/
 *.spec
 desktop/node_modules/
 desktop/release/
+.planguard/

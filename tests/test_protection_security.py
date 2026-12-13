@@ -411,3 +411,29 @@ def test_removing_manifest_signature_is_detected_when_key_exists(tmp_path):
         validate_protected_paths(
             project, [task], storage_dir=storage, integrity_key_file=key_file
         )
+
+
+def test_validation_reports_missing_directory_inside_authenticated_snapshot(tmp_path):
+    project = tmp_path / "project"
+    source = project / "src"
+    nested = source / "empty"
+    nested.mkdir(parents=True)
+    (source / "app.py").write_text("print('safe')", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect source", "done": True, "files": ["src"]}
+
+    snapshot = create_task_snapshot(
+        project, task, storage_dir=storage, integrity_key_file=key_file
+    )
+    saved_empty_dir = storage / snapshot["snapshot"] / "files" / "src" / "empty"
+    saved_empty_dir.rmdir()
+
+    issues = validate_protected_paths(
+        project, [task], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert any(
+        issue["code"] == "protection_backup_directory_missing"
+        and issue["file"] == "src/empty"
+        for issue in issues
+    )

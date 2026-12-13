@@ -525,3 +525,26 @@ def test_manifest_rejects_unsupported_format_version(tmp_path):
 
     with pytest.raises(RuntimeError, match="unsupported format version"):
         validate_protected_paths(project, [task], storage_dir=storage)
+
+
+def test_interrupted_first_authenticated_manifest_commit_recovers_from_pending(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "app.py"
+    source.write_text("initial snapshot", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    task = {"id": "1.1", "title": "Protect app", "done": True, "files": ["app.py"]}
+
+    create_task_snapshot(project, task, storage_dir=storage, integrity_key_file=key_file)
+    committed_manifest = (storage / "protected.json").read_bytes()
+
+    # Simulate interruption after the first generation checkpoint was committed.
+    (storage / ".protected.pending").write_bytes(committed_manifest)
+    (storage / "protected.json").unlink()
+
+    validate_protected_paths(
+        project, [task], storage_dir=storage, integrity_key_file=key_file
+    )
+    assert (storage / "protected.json").read_bytes() == committed_manifest
+    assert not (storage / ".protected.pending").exists()

@@ -98,9 +98,9 @@ Download **PlanGuard-Setup.exe** from [the latest release](https://github.com/we
 
 The standalone **PlanGuard-CLI.exe** is also available in the release assets for terminal use. Git for Windows is required for Git-based validation; No-Git mode scans the selected project folder.
 
-### Windows — PowerShell
+### Windows — PowerShell (CLI only)
 
-Alternatively, run:
+This alternative installs only the command-line tool. It requires Python 3.10+ and Git; it does not install the Electron desktop app. Run:
 
 ```powershell
 irm https://github.com/wertyggqq-cyber/planguard/releases/latest/download/install.ps1 | iex

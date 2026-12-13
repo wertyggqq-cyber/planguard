@@ -1,0 +1,175 @@
+"""JSON-lines backend for the Electron desktop application."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .cli import PLAN_TEMPLATE, find_git_root, get_git_changed_files, get_local_files
+from .parser import PlanParser
+from .validator import PlanValidator, ValidationResult
+
+
+def _paths(payload: dict[str, Any]) -> tuple[Path, Path]:
+    project_value = str(payload.get("project_dir") or "").strip()
+    if not project_value:
+        raise ValueError("Project folder is required.")
+
+    project = Path(project_value).expanduser().resolve()
+    if not project.is_dir():
+        raise FileNotFoundError("Project folder does not exist: " + str(project))
+
+    plan_value = str(payload.get("plan_file") or "PLAN.txt").strip() or "PLAN.txt"
+    plan = Path(plan_value).expanduser()
+    if not plan.is_absolute():
+        plan = project / plan
+    return project, plan.resolve()
+
+
+def _load_project(payload: dict[str, Any]) -> dict[str, Any]:
+    project, plan = _paths(payload)
+    if not plan.is_file():
+        raise FileNotFoundError("Plan file not found: " + str(plan))
+
+    tasks = PlanParser().parse_file(plan)
+    if not tasks:
+        raise ValueError("No tasks were found in the selected plan file.")
+
+    summary = PlanValidator(tasks, base_dir=project).get_task_status_summary()
+    return {
+        "version": __version__,
+        "project_dir": str(project),
+        "plan_file": str(plan),
+        "tasks": tasks,
+        "summary": summary,
+    }
+
+
+def _collect_changed_files(project: Path, plan: Path, mode: str) -> tuple[list[str], Path]:
+    normalized_mode = str(mode or "git").strip().lower()
+    if normalized_mode == "git":
+        git_root = find_git_root(project)
+        if git_root is None:
+            raise RuntimeError(
+                "Git repository not found. Select No Git mode to scan the project folder."
+            )
+        return get_git_changed_files(git_root), git_root
+
+    if normalized_mode in {"nogit", "no-git", "no_git"}:
+        return get_local_files(project, plan), project
+
+    raise ValueError("Unknown validation mode: " + normalized_mode)
+
+
+def _validate_project(payload: dict[str, Any]) -> dict[str, Any]:
+    project, plan = _paths(payload)
+    loaded = _load_project({
+        "project_dir": str(project),
+        "plan_file": str(plan),
+    })
+    changed_files, base_dir = _collect_changed_files(
+        project, plan, str(payload.get("mode") or "git")
+    )
+    validator = PlanValidator(loaded["tasks"], base_dir=base_dir)
+    issues = validator.validate_changes(changed_files)
+    errors = sum(issue.level is ValidationResult.ERROR for issue in issues)
+    warnings = sum(issue.level is ValidationResult.WARNING for issue in issues)
+
+    return {
+        **loaded,
+        "mode": str(payload.get("mode") or "git"),
+        "changed_files": changed_files,
+        "issues": [
+            {
+                "level": issue.level.value,
+                "message": issue.message,
+                "file": issue.file,
+                "task_id": issue.task_id,
+            }
+            for issue in issues
+        ],
+        "counts": {"errors": errors, "warnings": warnings},
+        "ok": errors == 0,
+    }
+
+
+def _create_plan(payload: dict[str, Any]) -> dict[str, str]:
+    project_value = str(payload.get("project_dir") or "").strip()
+    if not project_value:
+        raise ValueError("Project folder is required.")
+
+    project = Path(project_value).expanduser().resolve()
+    if not project.is_dir():
+        raise FileNotFoundError("Project folder does not exist: " + str(project))
+
+    plan_value = str(payload.get("plan_file") or "PLAN.txt").strip() or "PLAN.txt"
+    plan = Path(plan_value).expanduser()
+    if not plan.is_absolute():
+        plan = project / plan_value
+    plan = plan.resolve()
+
+    if plan.exists():
+        raise FileExistsError("Plan file already exists: " + str(plan))
+
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(PLAN_TEMPLATE, encoding="utf-8")
+    return {"plan_file": str(plan), "created": True}
+
+
+def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
+    """Dispatch one explicitly supported desktop operation."""
+    payload = payload or {}
+    if not isinstance(payload, dict):
+        raise ValueError("Request payload must be an object.")
+
+    if method == "get_version":
+        return {"version": __version__}
+    if method == "load_project":
+        return _load_project(payload)
+    if method == "validate_project":
+        return _validate_project(payload)
+    if method == "create_plan":
+        return _create_plan(payload)
+
+    raise ValueError("Unsupported backend operation: " + str(method))
+
+
+def handle_request(request: Any) -> dict[str, Any]:
+    """Convert one JSON request into a JSON-safe response."""
+    request_id = request.get("id") if isinstance(request, dict) else None
+    try:
+        if not isinstance(request, dict):
+            raise ValueError("Request must be a JSON object.")
+        method = request.get("method")
+        if not isinstance(method, str) or not method:
+            raise ValueError("Request method is required.")
+        result = dispatch(method, request.get("payload"))
+        return {"id": request_id, "ok": True, "data": result}
+    except Exception as exc:  # noqa: BLE001 - errors are returned to the desktop client.
+        return {"id": request_id, "ok": False, "error": str(exc)}
+
+
+def main() -> int:
+    """Serve newline-delimited JSON over stdin/stdout."""
+    for raw_line in sys.stdin.buffer:
+        try:
+            request = json.loads(raw_line.decode("utf-8"))
+            response = handle_request(request)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            response = {
+                "id": None,
+                "ok": False,
+                "error": "Invalid JSON request.",
+            }
+
+        encoded = json.dumps(response, ensure_ascii=False, separators=(",", ":"))
+        sys.stdout.buffer.write(encoded.encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

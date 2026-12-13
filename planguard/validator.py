@@ -62,11 +62,30 @@ class PlanValidator:
     def _build_file_task_map(self) -> None:
         """Build a map from file paths to their related tasks."""
         self.file_to_tasks: Dict[str, List[Dict]] = {}
+        self.directory_to_tasks: Dict[str, List[Dict]] = {}
         for task in self.tasks:
             for file in task.get("files", []):
+                raw_path = str(file).strip().replace("\\", "/")
                 normalized = self._normalize_plan_file(file)
-                if normalized:
-                    self.file_to_tasks.setdefault(normalized, []).append(task)
+                if not normalized:
+                    continue
+                target = self.directory_to_tasks if raw_path.endswith("/") else self.file_to_tasks
+                target.setdefault(normalized, []).append(task)
+
+    def _related_tasks_for_path(self, path: str) -> List[Dict]:
+        """Match exact file paths and descendants of explicitly declared folders."""
+        related = list(self.file_to_tasks.get(path, []))
+        for directory, tasks in self.directory_to_tasks.items():
+            if path == directory or path.startswith(directory.rstrip("/") + "/"):
+                related.extend(tasks)
+        unique = []
+        seen = set()
+        for task in related:
+            identity = id(task)
+            if identity not in seen:
+                seen.add(identity)
+                unique.append(task)
+        return unique
 
     def validate_changes(
         self,
@@ -87,7 +106,7 @@ class PlanValidator:
         ))
 
         for file in unique_files:
-            related_tasks = self.file_to_tasks.get(file)
+            related_tasks = self._related_tasks_for_path(file)
             status = change_statuses.get(file)
             kind = path_kinds.get(file, "file")
             path_label = "Папка" if kind == "directory" else "Файл"

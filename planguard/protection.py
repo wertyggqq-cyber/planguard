@@ -339,13 +339,25 @@ def validate_protected_paths(
                 continue
             try:
                 _target, safe_relative = _manifest_project_path(project, raw_entry.get("path"))
-            except (TypeError, ValueError):
-                issues.append({
-                    "level": "error", "code": "protection_manifest_invalid_path",
-                    "file": "", "task_id": task_id,
-                    "task_title": record.get("title", "") if isinstance(record, dict) else "",
-                    "restore_available": False, "kind": raw_entry.get("kind", "manifest"),
-                })
+            except (TypeError, ValueError) as exc:
+                message = str(exc)
+                if "symbolic-link parent" in message:
+                    marker = message.rsplit(": ", 1)[-1]
+                    if marker not in reported_parent_symlinks:
+                        reported_parent_symlinks.add(marker)
+                        issues.append({
+                            "level": "error", "code": "protected_parent_symlink",
+                            "file": marker, "task_id": task_id,
+                            "task_title": record.get("title", ""),
+                            "restore_available": False, "kind": "directory",
+                        })
+                else:
+                    issues.append({
+                        "level": "error", "code": "protection_manifest_invalid_path",
+                        "file": "", "task_id": task_id,
+                        "task_title": record.get("title", ""),
+                        "restore_available": False, "kind": raw_entry.get("kind", "manifest"),
+                    })
                 continue
             entries.append({**raw_entry, "path": safe_relative})
 

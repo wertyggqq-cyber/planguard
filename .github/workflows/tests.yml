@@ -59,7 +59,7 @@ jobs:
           python -c "from pathlib import Path; name = 'planguard-backend.exe' if __import__('sys').platform == 'win32' else 'planguard-backend'; assert Path('dist', name).is_file()"
       - name: Smoke-test the bundled Python backend
         run: |
-          python -c "import sys; from pathlib import Path; name = 'planguard-backend.exe' if sys.platform == 'win32' else 'planguard-backend'; import subprocess; subprocess.run([sys.executable, 'packaging/smoke_test_backend.py', str(Path('dist') / name)], check=True)
+          python -c 'import sys; from pathlib import Path; name = "planguard-backend.exe" if sys.platform == "win32" else "planguard-backend"; import subprocess; subprocess.run([sys.executable, "packaging/smoke_test_backend.py", str(Path("dist") / name)], check=True)'
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

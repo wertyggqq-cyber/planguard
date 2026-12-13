@@ -14,7 +14,7 @@ const pendingRequests = new Map();
 const DEFAULT_SETTINGS = {
   language: "ru",
   theme: "dark",
-  projectDir: os.homedir(),
+  projectDir: "",
   planFile: "PLAN.txt",
   mode: "git"
 };

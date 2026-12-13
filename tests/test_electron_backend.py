@@ -462,9 +462,21 @@ def test_validate_project_uses_external_key_to_authenticate_manifest(tmp_path):
     }
 
     first = electron_backend.dispatch("validate_project", payload)
+    assert any(issue["code"] == "protection_baseline_missing" for issue in first["issues"])
+    assert not key_file.exists()
+    assert not (protection_dir / "protected.json").exists()
+
+    # The first trusted snapshot is created only after an explicit reopen -> complete action.
+    electron_backend.dispatch(
+        "set_task_status", {**payload, "task_id": "1.1", "done": False}
+    )
+    electron_backend.dispatch(
+        "set_task_status", {**payload, "task_id": "1.1", "done": True}
+    )
     assert key_file.is_file()
     assert (protection_dir / "protected.json").is_file()
-    assert not any(issue["code"] == "protection_manifest_untrusted" for issue in first["issues"])
+    trusted = electron_backend.dispatch("validate_project", payload)
+    assert not any(issue["code"] == "protection_manifest_untrusted" for issue in trusted["issues"])
 
     manifest_path = protection_dir / "protected.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

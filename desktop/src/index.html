@@ -127,12 +127,16 @@
           </div>
           <button class="button button-primary" id="validate-project" type="button"><span class="button-icon">✓</span><span data-i18n="validate_changes">Проверить изменения</span></button>
         </section>
+        <div class="auto-refresh-note"><span class="status-dot"></span><span data-i18n="auto_refresh">Auto-refresh every 5 seconds</span></div>
 
         <section class="data-grid">
           <article class="surface data-panel tasks-panel">
             <div class="panel-heading">
               <div><div class="section-kicker" data-i18n="your_plan">YOUR PLAN</div><h2 data-i18n="plan_tasks">Задачи плана</h2></div>
-              <span class="count-pill" id="task-count">0</span>
+              <div class="panel-heading-actions">
+                <button class="button button-tertiary" id="edit-plan" type="button" data-i18n="edit_plan">Edit plan</button>
+                <span class="count-pill" id="task-count">0</span>
+              </div>
             </div>
             <div class="table-wrap">
               <table class="tasks-table">
@@ -157,6 +161,37 @@
               </div>
               <div class="result-list" id="validation-results"><div class="empty-state" data-i18n="run_validation_hint">Запустите проверку, чтобы увидеть результат.</div></div>
             </article>
+          </div>
+        </section>
+
+        <section class="surface plan-editor-card" id="plan-editor" hidden>
+          <div class="panel-heading">
+            <div>
+              <div class="section-kicker" data-i18n="your_plan">YOUR PLAN</div>
+              <h2 data-i18n="plan_editor_title">Plan editor</h2>
+            </div>
+            <button class="button button-tertiary" id="close-plan-editor" type="button" data-i18n="close_editor">Close</button>
+          </div>
+          <p class="plan-editor-help" data-i18n="plan_editor_help">Edit PLAN.txt directly or add a task with required paths.</p>
+          <div class="plan-task-builder">
+            <label>
+              <span data-i18n="stage_name">Stage</span>
+              <input id="new-task-stage" type="text" placeholder="Stage 1" />
+            </label>
+            <label>
+              <span data-i18n="new_task_title">Task title</span>
+              <input id="new-task-title" type="text" placeholder="Create the settings page" />
+            </label>
+            <label class="paths-field">
+              <span data-i18n="required_paths">Required files/folders</span>
+              <input id="new-task-paths" type="text" placeholder="src/settings.js, assets/" />
+            </label>
+            <button class="button button-secondary" id="add-plan-task" type="button" data-i18n="add_task">Add task</button>
+          </div>
+          <label class="plan-source-label" for="plan-source" data-i18n="plan_file">PLAN.txt</label>
+          <textarea id="plan-source" class="plan-source" rows="14" spellcheck="false"></textarea>
+          <div class="plan-editor-actions">
+            <button class="button button-primary" id="save-plan" type="button" data-i18n="save_plan">Save PLAN.txt</button>
           </div>
         </section>
 

@@ -48,11 +48,11 @@ The desktop app includes project and plan selection, task progress, changed-file
 
 ## Snapshot integrity and recovery
 
-The desktop application stores snapshot metadata and its HMAC-SHA256 verification key separately in the current user's application-data directory. The key is kept outside both the selected project and the snapshot folder. The application verifies the manifest before using snapshots and checks backup-file hashes during validation and restoration.
+The desktop application stores snapshot metadata and its HMAC-SHA256 verification key separately in the current user's application-data directory. The key is kept outside both the selected project and the snapshot folder. A second HMAC-authenticated generation checkpoint is stored beside the key, so replacing the current manifest with an older, previously valid signed copy is detected. Manifest updates use a prepared pending file so an interrupted commit can be recovered without accepting an older generation. The application also checks backup-file hashes during validation and restoration.
 
-Snapshots created by older versions do not have an authentication signature. PlanGuard flags these as legacy/untrusted and disables restoration from them. Reopen and complete each affected task to create a new authenticated baseline.
+Snapshots created by older versions do not have an authentication signature. PlanGuard flags these as legacy/untrusted and disables restoration from every issue associated with those tasks. Reopen and complete each affected task to create a new authenticated baseline.
 
-This improves detection of manifest edits and snapshot-store corruption, but it is not operating-system write protection. A process running as the same user that can access both the application-data key and the snapshot store may still replace both. The desktop key is not a tamper-proof hardware-backed secret. CLI/library callers only get manifest authentication when they explicitly supply an external `integrity_key_file`.
+This improves detection of manifest edits, rollback, and snapshot-store corruption, but it is not operating-system write protection. A process running as the same user that can access both the application-data key/checkpoint and the snapshot store may still replace them. On POSIX systems the key and checkpoint are restricted to owner-only permissions; on Windows they use the inherited application-data directory ACL, and PlanGuard does not install a separate SID-restricted ACL. The desktop key is not a tamper-proof hardware-backed secret. There is no automatic key rotation or recovery flow: loss or compromise of the key makes existing authenticated snapshots unusable until protection storage is reset and new baselines are created. CLI/library callers only get manifest authentication when they explicitly supply an external `integrity_key_file`.
 
 ## Why PlanGuard?
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
 import os
 import shutil
 import tempfile
@@ -50,6 +51,21 @@ def _inside_project(project: Path, value: str) -> tuple[Path, str]:
             link_relative = current.relative_to(project_root).as_posix()
             raise ValueError("Protected paths cannot traverse a symbolic-link parent: " + link_relative)
     return lexical, relative
+
+
+def _manifest_project_path(project: Path, value: Any) -> tuple[Path, str]:
+    """Validate a path loaded from the protection manifest before using it."""
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise ValueError("The protection manifest contains an invalid project path.")
+    if "\\" in value or value.startswith("/") or ntpath.splitdrive(value)[0]:
+        raise ValueError("The protection manifest contains a non-portable project path.")
+    parts = value.split("/")
+    if any(part in {"", ".", ".."} or part.endswith((" ", ".")) or ":" in part for part in parts):
+        raise ValueError("The protection manifest contains a non-canonical project path.")
+    target, relative = _inside_project(project, value)
+    if relative != value:
+        raise ValueError("The protection manifest contains a non-canonical project path.")
+    return target, relative
 
 
 def _storage_root(project: Path, storage_dir: Path | str | None = None) -> Path:
@@ -302,7 +318,37 @@ def validate_protected_paths(
     for task_id, record in state.get("tasks", {}).items():
         if task_id not in done_ids:
             continue
-        entries = record.get("entries", [])
+        raw_entries = record.get("entries", []) if isinstance(record, dict) else None
+        if not isinstance(raw_entries, list):
+            issues.append({
+                "level": "error", "code": "protection_manifest_invalid",
+                "file": "", "task_id": task_id, "task_title": "",
+                "restore_available": False, "kind": "manifest",
+            })
+            continue
+
+        entries = []
+        for raw_entry in raw_entries:
+            if not isinstance(raw_entry, dict) or raw_entry.get("kind") not in {"file", "directory"}:
+                issues.append({
+                    "level": "error", "code": "protection_manifest_invalid",
+                    "file": "", "task_id": task_id,
+                    "task_title": record.get("title", "") if isinstance(record, dict) else "",
+                    "restore_available": False, "kind": "manifest",
+                })
+                continue
+            try:
+                _target, safe_relative = _manifest_project_path(project, raw_entry.get("path"))
+            except (TypeError, ValueError):
+                issues.append({
+                    "level": "error", "code": "protection_manifest_invalid_path",
+                    "file": "", "task_id": task_id,
+                    "task_title": record.get("title", "") if isinstance(record, dict) else "",
+                    "restore_available": False, "kind": raw_entry.get("kind", "manifest"),
+                })
+                continue
+            entries.append({**raw_entry, "path": safe_relative})
+
         missing_directories = set()
         directory_roots = [entry["path"] for entry in entries if entry.get("kind") == "directory"]
 
@@ -310,7 +356,7 @@ def validate_protected_paths(
             relative = entry["path"]
             kind = entry.get("kind")
             try:
-                target, _ = _inside_project(project, relative)
+                target, _ = _manifest_project_path(project, relative)
             except ValueError as exc:
                 message = str(exc)
                 marker = message.rsplit(": ", 1)[-1]
@@ -418,15 +464,37 @@ def restore_protected_path(
     record = state.get("tasks", {}).get(str(task_id))
     if not record:
         raise FileNotFoundError("No protection snapshot exists for task " + str(task_id))
+    if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
+        raise RuntimeError("The protection manifest contains an invalid task snapshot.")
 
     target, relative = _inside_project(project, relative_path)
-    entry = next((item for item in record.get("entries", []) if item.get("path") == relative), None)
+    validated_entries = []
+    for raw_entry in record["entries"]:
+        if not isinstance(raw_entry, dict) or raw_entry.get("kind") not in {"file", "directory"}:
+            raise RuntimeError("The protection manifest contains an invalid snapshot entry.")
+        _entry_target, safe_entry_path = _manifest_project_path(project, raw_entry.get("path"))
+        validated_entries.append({**raw_entry, "path": safe_entry_path})
+    entry = next((item for item in validated_entries if item.get("path") == relative), None)
     if not entry or not entry.get("backup") and entry.get("kind") != "directory":
         raise FileNotFoundError("The requested path is not present in the saved snapshot: " + relative)
 
     protection_root = storage_root.resolve()
-    snapshot_value = Path(str(record.get("snapshot") or ""))
-    if snapshot_value.is_absolute() or ".." in snapshot_value.parts:
+    snapshot_raw = record.get("snapshot")
+    if (
+        not isinstance(snapshot_raw, str)
+        or not snapshot_raw
+        or "\\" in snapshot_raw
+        or ntpath.splitdrive(snapshot_raw)[0]
+        or snapshot_raw.startswith("/")
+    ):
+        raise ValueError("The saved snapshot path is invalid.")
+    snapshot_value = Path(snapshot_raw)
+    if (
+        snapshot_value.is_absolute()
+        or any(part in {"", ".", ".."} for part in snapshot_value.parts)
+        or not snapshot_value.parts
+        or snapshot_value.parts[0] != "snapshots"
+    ):
         raise ValueError("The saved snapshot path is invalid.")
     snapshot_root = storage_root
     for part in snapshot_value.parts:
@@ -439,8 +507,18 @@ def restore_protected_path(
         raise ValueError("The saved snapshot path is outside PlanGuard's protection storage.") from exc
 
     def safe_snapshot_path(value: str | Path) -> Path:
-        relative_backup = Path(value)
-        if relative_backup.is_absolute() or ".." in relative_backup.parts:
+        if not isinstance(value, (str, Path)):
+            raise ValueError("The requested backup path is invalid.")
+        raw_backup = str(value)
+        if (
+            not raw_backup
+            or "\\" in raw_backup
+            or raw_backup.startswith("/")
+            or ntpath.splitdrive(raw_backup)[0]
+        ):
+            raise ValueError("The requested backup path is invalid.")
+        relative_backup = Path(raw_backup)
+        if relative_backup.is_absolute() or any(part in {"", ".", ".."} for part in relative_backup.parts):
             raise ValueError("The requested backup path is invalid.")
         candidate = snapshot_root
         for part in relative_backup.parts:
@@ -482,13 +560,13 @@ def restore_protected_path(
     if entry.get("kind") == "directory":
         prefix = relative.rstrip("/") + "/"
         directory_entries = [
-            item for item in record.get("entries", [])
+            item for item in validated_entries
             if item.get("kind") == "directory"
-            and (item.get("path") == relative or str(item.get("path", "")).startswith(prefix))
+            and (item.get("path") == relative or item["path"].startswith(prefix))
         ]
         file_entries = [
-            item for item in record.get("entries", [])
-            if item.get("kind") == "file" and str(item.get("path", "")).startswith(prefix)
+            item for item in validated_entries
+            if item.get("kind") == "file" and item["path"].startswith(prefix)
         ]
 
         # Verify the entire requested folder snapshot before changing the project.
@@ -502,6 +580,9 @@ def restore_protected_path(
 
         verified_files: list[tuple[dict[str, Any], Path]] = []
         for file_entry in file_entries:
+            expected_backup = (Path("files") / Path(file_entry["path"])).as_posix()
+            if file_entry.get("backup") != expected_backup:
+                raise ValueError("The protection manifest backup path does not match its project path.")
             source = safe_snapshot_path(file_entry.get("backup", ""))
             verify_backup(file_entry, source)
             verified_files.append((file_entry, source))
@@ -515,6 +596,9 @@ def restore_protected_path(
             remove_destination_file(destination)
             shutil.copy2(source, destination)
     else:
+        expected_backup = (Path("files") / Path(relative)).as_posix()
+        if entry.get("backup") != expected_backup:
+            raise ValueError("The protection manifest backup path does not match its project path.")
         source = safe_snapshot_path(entry.get("backup", ""))
         verify_backup(entry, source)
         ensure_directory_without_symlinks(target.parent)

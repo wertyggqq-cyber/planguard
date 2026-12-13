@@ -207,6 +207,30 @@ def ensure_task_snapshots(
         if current and current.get("title") == title and current.get("paths") == declared:
             continue
 
+        missing = []
+        for value in declared:
+            try:
+                target, relative = _inside_project(project.resolve(), value)
+            except ValueError:
+                missing.append(str(value))
+                continue
+            if not target.exists() or target.is_symlink():
+                missing.append(relative)
+
+        if missing:
+            issues.append({
+                "level": "warning",
+                "code": "completed_task_snapshot_missing",
+                "message": "",
+                "file": missing[0],
+                "missing_paths": missing,
+                "task_id": task_id,
+                "task_title": title,
+                "restore_available": False,
+                "kind": "file",
+            })
+            continue
+
         try:
             create_task_snapshot(project, task, storage_dir=storage_dir)
             saved_tasks = _load_state(project, storage_dir).get("tasks", {})
@@ -216,6 +240,7 @@ def ensure_task_snapshots(
                 "code": "completed_task_snapshot_missing",
                 "message": str(exc),
                 "file": "",
+                "missing_paths": [],
                 "task_id": task_id,
                 "task_title": title,
                 "restore_available": False,

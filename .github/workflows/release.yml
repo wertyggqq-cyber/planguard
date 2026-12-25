@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   windows-build:
-    name: Build Windows desktop app and CLI
+    name: Build Windows desktop app
     runs-on: windows-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -35,16 +35,13 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build CLI and Python backend
+      - name: Build Python backend
         run: |
           python -m pip install --upgrade pip pyinstaller
           python -m pip install .
-          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard-CLI --paths . packaging/windows_entry.py
           python -m PyInstaller --clean --noconfirm --onefile --console --name planguard-backend --paths . packaging/electron_backend_entry.py
           if (-not (Test-Path "dist/planguard-backend.exe")) { throw "Python backend was not built." }
           python packaging/smoke_test_backend.py dist/planguard-backend.exe
-          & ./dist/PlanGuard-CLI.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "CLI smoke test failed." }
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -67,8 +64,7 @@ jobs:
           $packageVersion = node -p "require('./desktop/package.json').version"
           if ($packageVersion -ne $version) { throw "Desktop version $packageVersion does not match package version $version." }
           New-Item -ItemType Directory -Force -Path "dist/release/windows" | Out-Null
-          Copy-Item "desktop/release/PlanGuard-Setup-$version.exe" "dist/release/windows/"
-          Copy-Item "dist/PlanGuard-CLI.exe" "dist/release/windows/PlanGuard-CLI-windows-x64.exe"
+          Copy-Item "desktop/release/PlanGuard-$version-windows-x64-Setup.exe" "dist/release/windows/"
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
@@ -77,7 +73,7 @@ jobs:
           if-no-files-found: error
 
   linux-build:
-    name: Build Linux desktop app and CLI
+    name: Build Linux desktop app
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -92,13 +88,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build CLI and Python backend
+      - name: Build Python backend
         run: |
           python -m pip install --upgrade pip pyinstaller
           python -m pip install .
-          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard-CLI --paths . packaging/windows_entry.py
           python -m PyInstaller --clean --noconfirm --onefile --console --name planguard-backend --paths . packaging/electron_backend_entry.py
-          ./dist/PlanGuard-CLI --version
           python packaging/smoke_test_backend.py dist/planguard-backend
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -120,11 +114,8 @@ jobs:
           test "$TAG_VERSION" = "$VERSION"
           test "$(node -p "require('./desktop/package.json').version")" = "$VERSION"
           mkdir -p dist/release/linux
-          APPIMAGE="$(find desktop/release -maxdepth 1 -type f -name "PlanGuard-$VERSION-*.AppImage" -print -quit)"
-          test -n "$APPIMAGE"
-          cp "$APPIMAGE" "dist/release/linux/PlanGuard-$VERSION-x64.AppImage"
-          cp "desktop/release/PlanGuard-$VERSION-x64.tar.gz" dist/release/linux/
-          cp dist/PlanGuard-CLI dist/release/linux/PlanGuard-CLI-linux-x64
+          cp "desktop/release/PlanGuard-$VERSION-linux-x64.AppImage" dist/release/linux/
+          cp "desktop/release/PlanGuard-$VERSION-linux-x64.tar.gz" dist/release/linux/
       - name: Upload Linux build
         uses: actions/upload-artifact@v4
         with:
@@ -133,7 +124,7 @@ jobs:
           if-no-files-found: error
 
   macos-build:
-    name: Build macOS desktop app and CLI (${{ matrix.arch }})
+    name: Build macOS desktop app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -156,13 +147,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build CLI and Python backend
+      - name: Build Python backend
         run: |
           python -m pip install --upgrade pip pyinstaller
           python -m pip install .
-          python -m PyInstaller --clean --noconfirm --onefile --console --name PlanGuard-CLI --paths . packaging/windows_entry.py
           python -m PyInstaller --clean --noconfirm --onefile --console --name planguard-backend --paths . packaging/electron_backend_entry.py
-          ./dist/PlanGuard-CLI --version
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -183,9 +172,8 @@ jobs:
           test "$TAG_VERSION" = "$VERSION"
           test "$(node -p "require('./desktop/package.json').version")" = "$VERSION"
           mkdir -p "dist/release/macos/${{ matrix.arch }}"
-          cp "desktop/release/PlanGuard-$VERSION-${{ matrix.arch }}.dmg" "dist/release/macos/${{ matrix.arch }}/"
-          cp "desktop/release/PlanGuard-$VERSION-${{ matrix.arch }}.zip" "dist/release/macos/${{ matrix.arch }}/"
-          cp dist/PlanGuard-CLI "dist/release/macos/${{ matrix.arch }}/PlanGuard-CLI-macos-${{ matrix.arch }}"
+          cp "desktop/release/PlanGuard-$VERSION-macos-${{ matrix.arch }}.dmg" "dist/release/macos/${{ matrix.arch }}/"
+          cp "desktop/release/PlanGuard-$VERSION-macos-${{ matrix.arch }}.zip" "dist/release/macos/${{ matrix.arch }}/"
       - name: Upload macOS build
         uses: actions/upload-artifact@v4
         with:
@@ -228,7 +216,7 @@ jobs:
       - name: Build Python wheel archive
         run: |
           python -m build --wheel
-          python -c "import glob, zipfile; from pathlib import Path; wheels = glob.glob('dist/*.whl'); assert len(wheels) == 1, f'Expected one wheel, found: {wheels}'; archive = zipfile.ZipFile('dist/planguard-package.zip', 'w', zipfile.ZIP_DEFLATED); archive.write(wheels[0], Path(wheels[0]).name); archive.close()"
+          python -c "import glob, zipfile; from pathlib import Path; wheels = glob.glob('dist/*.whl'); assert len(wheels) == 1, f'Expected one wheel, found: {wheels}'; archive = zipfile.ZipFile('dist/planguard-package.zip', 'v��s', zipfile.ZIP_DEFLATED); archive.write(wheels[0], Path(wheels[0]).name); archive.close()"
       - name: Download Windows build
         uses: actions/download-artifact@v4
         with:
@@ -258,17 +246,13 @@ jobs:
 
           version = sys.argv[1]
           required = [
-              f"dist/release/windows/PlanGuard-Setup-{version}.exe",
-              "dist/release/windows/PlanGuard-CLI-windows-x64.exe",
-              f"dist/release/linux/PlanGuard-{version}-x64.AppImage",
-              f"dist/release/linux/PlanGuard-{version}-x64.tar.gz",
-              "dist/release/linux/PlanGuard-CLI-linux-x64",
-              f"dist/release/macos/x64/PlanGuard-{version}-x64.dmg",
-              f"dist/release/macos/x64/PlanGuard-{version}-x64.zip",
-              "dist/release/macos/x64/PlanGuard-CLI-macos-x64",
-              f"dist/release/macos/arm64/PlanGuard-{version}-arm64.dmg",
-              f"dist/release/macos/arm64/PlanGuard-{version}-arm64.zip",
-              "dist/release/macos/arm64/PlanGuard-CLI-macos-arm64",
+              f"dist/release/windows/PlanGuard-{version}-windows-x64-Setup.exe",
+              f"dist/release/linux/PlanGuard-{version}-linux-x64.AppImage",
+              f"dist/release/linux/PlanGuard-{version}-linux-x64.tar.gz",
+              f"dist/release/macos/x64/PlanGuard-{version}-macos-x64.dmg",
+              f"dist/release/macos/x64/PlanGuard-{version}-macos-x64.zip",
+              f"dist/release/macos/arm64/PlanGuard-{version}-macos-arm64.dmg",
+              f"dist/release/macos/arm64/PlanGuard-{version}-macos-arm64.zip",
               "dist/planguard-package.zip",
           ]
           missing = [item for item in required if not Path(item).is_file()]
@@ -276,11 +260,8 @@ jobs:
               raise SystemExit("Missing release files: " + ", ".join(missing))
           print("All release files are present.")
           PY
-      - name: Normalize CLI permissions and generate checksums
+      - name: Generate checksums
         run: |
-          chmod +x dist/release/linux/PlanGuard-CLI-linux-x64
-          chmod +x dist/release/macos/x64/PlanGuard-CLI-macos-x64
-          chmod +x dist/release/macos/arm64/PlanGuard-CLI-macos-arm64
           cd dist/release
           find . -type f ! -name "SHA256SUMS.txt" -printf '%P\0' \
             | sort -z \

@@ -35,14 +35,19 @@ git tag v0.2.4
 git push origin v0.2.4
 ```
 
-GitHub Actions runs the tests, builds the Python wheel and Windows setup installer, then publishes a GitHub Release with these assets:
+GitHub Actions runs the tests, builds the Python wheel and the desktop installers for Windows, Linux, and macOS, then publishes a GitHub Release with these assets:
 
-- `PlanGuard-Setup.exe`
-- `planguard-package.zip`
-- `install.ps1`
-- `install.sh`
+- `PlanGuard-<version>-windows-x64-Setup.exe`
+- `PlanGuard-<version>-linux-x64.AppImage`
+- `PlanGuard-<version>-linux-x64.tar.gz`
+- `PlanGuard-<version>-macos-x64.dmg`
+- `PlanGuard-<version>-macos-x64.zip`
+- `PlanGuard-<version>-macos-arm64.dmg`
+- `PlanGuard-<version>-macos-arm64.zip`
+- `planguard-package.zip` — Python wheel archive used by `install.ps1` and `install.sh`
+- `SHA256SUMS.txt`
 
-The Windows installer is built from a standalone executable that bundles Python and adds the installation directory to the current user's `PATH`.
+Standalone CLI binaries are no longer published; the command-line interface is installed from `planguard-package.zip` (or with `pip install planguard`).
 
 ## Notes
 

@@ -32,7 +32,7 @@ module.exports = {
     ]
   },
   nsis: {
-    artifactName: "PlanGuard-Setup-${version}.${ext}",
+    artifactName: "PlanGuard-${version}-windows-${arch}-Setup.${ext}",
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,
@@ -46,11 +46,11 @@ module.exports = {
     category: "Development",
     synopsis: "Project plan and change validator",
     description: "Track project plans and validate changed files.",
-    artifactName: "PlanGuard-${version}-${arch}.${ext}"
+    artifactName: "PlanGuard-${version}-linux-${arch}.${ext}"
   },
   mac: {
     target: ["dmg", "zip"],
     category: "public.app-category.developer-tools",
-    artifactName: "PlanGuard-${version}-${arch}.${ext}"
+    artifactName: "PlanGuard-${version}-macos-${arch}.${ext}"
   }
 };

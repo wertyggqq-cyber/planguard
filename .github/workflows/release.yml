@@ -216,7 +216,7 @@ jobs:
       - name: Build Python wheel archive
         run: |
           python -m build --wheel
-          python -c "import glob, zipfile; from pathlib import Path; wheels = glob.glob('dist/*.whl'); assert len(wheels) == 1, f'Expected one wheel, found: {wheels}'; archive = zipfile.ZipFile('dist/planguard-package.zip', 'v��s', zipfile.ZIP_DEFLATED); archive.write(wheels[0], Path(wheels[0]).name); archive.close()"
+          python -c "import glob, zipfile; from pathlib import Path; wheels = glob.glob('dist/*.whl'); assert len(wheels) == 1, f'Expected one wheel, found: {wheels}'; archive = zipfile.ZipFile('dist/planguard-package.zip', 'w', zipfile.ZIP_DEFLATED); archive.write(wheels[0], Path(wheels[0]).name); archive.close()"
       - name: Download Windows build
         uses: actions/download-artifact@v4
         with:

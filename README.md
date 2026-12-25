@@ -11,7 +11,7 @@ A cross-platform project-plan checker with a desktop GUI and CLI. Connect plain-
 
 ![PlanGuard desktop app](1planguard.jpg)
 
-[Desktop app](#desktop-app) · [Why PlanGuard?](#why-planguard) · [Installation](#installation) · [Quick start](#quick-start) · [PLAN.txt format](#plantxt-format) · [Commands](#commands)
+[Desktop app](#desktop-app) · [Why PlanGuard?](#why-planguard) · [Installation](#installation) · [Quick start](#quick-start) · [PLAN.txt format](#plantxt-format) · [Commands](#commands) · [MCP server](#mcp-server)
 
 ## Why PlanGuard?
 
@@ -53,3 +53,36 @@ change     file       change
    │        │         │
    ▼        ▼         ▼
   OK      Warning   Warning
+```
+
+## MCP server
+
+PlanGuard can run as an [MCP](https://modelcontextprotocol.io) server over stdio, so an AI coding agent can check its own changes against the plan and tick tasks off as it goes:
+
+```bash
+planguard mcp
+```
+
+Register it in any MCP client as a local stdio server:
+
+```json
+{
+  "mcpServers": {
+    "planguard": {
+      "command": "planguard",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The server uses only the Python standard library (`planguard mcp` needs no extra dependencies and no network access) and exposes four tools:
+
+| Tool | What it does |
+| --- | --- |
+| `validate_changes` | Validate changed files against `PLAN.txt` — Git working-tree changes by default, an explicit `files` list, or a directory scan with `mode: "directory"`. Returns the same issues and counts as `planguard verify --json` (plus `strict` to treat warnings as failures). |
+| `list_tasks` | Return the progress summary and tasks with their linked files; filter with `status`: `all`, `open`, or `done`. |
+| `can_complete_task` | Check whether every file linked to a task is present in the current changes (like `planguard can-complete`). |
+| `complete_task` | Tick a task's checkbox in `PLAN.txt` once its linked files have changed. Refuses with `changed: false` and a reason when the task is not ready; `force: true` bypasses the file check. |
+
+Validation stays file-level, exactly like the CLI: the MCP server does not run tests, does not inspect code quality, and does not create protection snapshots — the desktop app remains responsible for those.

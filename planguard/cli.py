@@ -448,6 +448,13 @@ def cmd_version(_args) -> int:
     return 0
 
 
+def cmd_mcp(_args) -> int:
+    """Run the PlanGuard MCP server over stdin/stdout."""
+    from .mcp_server import serve
+
+    return serve()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="planguard",
@@ -503,6 +510,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     version = commands.add_parser("version", help="показать версию PlanGuard")
     version.set_defaults(func=cmd_version)
+
+    mcp = commands.add_parser("mcp", help="запустить MCP-сервер (stdio) для ИИ-агентов")
+    mcp.set_defaults(func=cmd_mcp)
     return parser
 
 

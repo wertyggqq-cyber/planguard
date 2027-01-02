@@ -923,6 +923,7 @@ def ensure_protection_install(
         # existing key, manifest and checkpoint have independently verified.
         if key_path.exists() and checkpoint_path.exists() and manifest_path.exists():
             key = _get_integrity_key(project, storage_dir, key_path, create=False)
+            resolve_pending_write_state(project, storage_dir, key_path)
             state = _load_state(project, storage_dir, key_path)
             marker = {
                 "schema": 1, "state": "COMPLETE", "install_id": uuid.uuid4().hex,
@@ -935,6 +936,8 @@ def ensure_protection_install(
             return state
         if checkpoint_path.exists() and not key_path.exists():
             raise RuntimeError("protection_state_lost: integrity key is missing while checkpoint exists.")
+        if key_path.exists() and not checkpoint_path.exists() and not manifest_path.exists():
+            raise RuntimeError("protection_state_lost: integrity key exists without its installation marker or state.")
         if manifest_path.exists():
             initial_state = _read_legacy_manifest_for_bootstrap(manifest_path, checkpoint_path)
         else:

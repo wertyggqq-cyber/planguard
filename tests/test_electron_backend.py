@@ -563,3 +563,47 @@ def test_complete_ready_tasks_does_not_complete_tasks_without_required_paths(tmp
     assert result["summary"]["done"] == 0
     assert "[ ] No paths" in plan.read_text(encoding="utf-8")
     assert "[ ] Missing path" in plan.read_text(encoding="utf-8")
+
+
+def test_dispatch_serializes_project_requests_with_project_lock(tmp_path, monkeypatch):
+    import threading
+    import time
+    from planguard import electron_backend
+
+    project = tmp_path / "project"
+    project.mkdir()
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_entered = threading.Event()
+    results = []
+
+    def fake_dispatch(method, payload):
+        request = payload["request"]
+        if request == "first":
+            first_entered.set()
+            assert release_first.wait(3)
+        else:
+            second_entered.set()
+        return request
+
+    monkeypatch.setattr(electron_backend, "_dispatch_unlocked", fake_dispatch)
+
+    def invoke(request):
+        results.append(electron_backend.dispatch(
+            "test_lock", {"project_dir": str(project), "request": request}
+        ))
+
+    first = threading.Thread(target=invoke, args=("first",))
+    second = threading.Thread(target=invoke, args=("second",))
+    first.start()
+    assert first_entered.wait(2)
+    second.start()
+    time.sleep(0.1)
+    assert not second_entered.is_set(), "second request bypassed the project lock"
+    release_first.set()
+    first.join(3)
+    second.join(3)
+    assert not first.is_alive() and not second.is_alive()
+    assert second_entered.is_set()
+    assert sorted(results) == ["first", "second"]
+    assert (project / ".planguard" / "project.lock").is_file()

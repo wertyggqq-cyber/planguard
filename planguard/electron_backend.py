@@ -16,6 +16,7 @@ from .cli import (
     get_local_entries,
 )
 from .parser import PlanParser
+from .project_lock import ProjectLock
 from .protection import (
     create_task_snapshot,
     ensure_task_snapshots,
@@ -392,7 +393,7 @@ def _create_plan(payload: dict[str, Any]) -> dict[str, str]:
     return {"plan_file": str(plan), "created": True}
 
 
-def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
+def _dispatch_unlocked(method: str, payload: dict[str, Any] | None = None) -> Any:
     """Dispatch one explicitly supported desktop operation."""
     payload = payload or {}
     if not isinstance(payload, dict):
@@ -414,6 +415,31 @@ def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
     if method == "restore_protected_path":
         return _restore_path(payload)
     raise ValueError("Unsupported backend operation: " + str(method))
+
+
+
+def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
+    """Serialize every project operation through one persistent project lock.
+
+    This is the backend's service boundary: reads and writes share the same
+    exclusive gate, so nested protection helpers cannot race one another.
+    Recovery is added to this gate when the transaction manager is integrated.
+    """
+    payload = payload or {}
+    if method == "get_version":
+        return _dispatch_unlocked(method, payload)
+
+    project_value = str(payload.get("project_dir") or "").strip()
+    if not project_value:
+        return _dispatch_unlocked(method, payload)
+
+    project = Path(project_value).expanduser().resolve()
+    if not project.is_dir():
+        return _dispatch_unlocked(method, payload)
+
+    lock_path = project / ".planguard" / "project.lock"
+    with ProjectLock(lock_path):
+        return _dispatch_unlocked(method, payload)
 
 
 def handle_request(request: Any) -> dict[str, Any]:

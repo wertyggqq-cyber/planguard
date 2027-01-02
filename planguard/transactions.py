@@ -405,11 +405,25 @@ class TransactionManager:
         )
 
         if already_compensated:
-            if current_generation != generation_before + 2:
-                self._raise_blocked("compensating_generation_mismatch", txn_id)
+            valid_compensation = (
+                current_generation == generation_before + 2
+                and last.get("generation") == current_generation
+                and last.get("generation_before") == generation_before + 1
+                and last.get("plan_sha256_before") == after
+                and last.get("plan_sha256_after") == before
+            )
+            if not valid_compensation:
+                self._raise_blocked("compensating_generation_or_hash_mismatch", txn_id)
         elif commit_applied:
-            if current_generation != generation_before + 1:
-                self._raise_blocked("prepared_commit_generation_mismatch", txn_id)
+            valid_commit = (
+                current_generation == generation_before + 1
+                and last.get("generation") == current_generation
+                and last.get("generation_before") == generation_before
+                and last.get("plan_sha256_before") == before
+                and last.get("plan_sha256_after") == after
+            )
+            if not valid_commit:
+                self._raise_blocked("prepared_commit_generation_or_hash_mismatch", txn_id)
             backup_state = self._load_backup_state(journal)
             restore_protection_state(
                 self.project,
@@ -425,6 +439,19 @@ class TransactionManager:
                 self._raise_blocked("unexpected_protection_generation", txn_id)
             if not isinstance(last, dict) or last.get("generation") != generation_before:
                 self._raise_blocked("previous_protection_state_unproven", txn_id)
+            if last.get("kind") == "genesis":
+                valid_previous = (
+                    generation_before == 1
+                    and last.get("txn_id") is None
+                    and last.get("plan_sha256_before") is None
+                    and last.get("plan_sha256_after") is None
+                )
+            elif last.get("kind") in {"commit", "compensating"}:
+                valid_previous = last.get("plan_sha256_after") == before
+            else:
+                valid_previous = False
+            if not valid_previous:
+                self._raise_blocked("previous_protection_transaction_unproven", txn_id)
             if plan_hash != before:
                 self._raise_blocked("plan_changed_without_protection_commit", txn_id)
 

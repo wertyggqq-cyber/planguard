@@ -518,7 +518,7 @@ def _write_state(
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
     seal_task_ids: set[str] | None = None,
-) -> None:
+) -> int | None:
     path = _state_path(project, storage_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.parent.is_symlink() or path.is_symlink():
@@ -557,6 +557,13 @@ def _write_state(
         baseline_replaced.difference_update(requested_seals)
         state_to_write["format_version"] = 2
         state_to_write["generation"] = generation
+        last_commit = state_to_write.get("last_commit")
+        if last_commit is not None:
+            if not isinstance(last_commit, dict):
+                raise RuntimeError("The protection last_commit record has an invalid format.")
+            last_commit = dict(last_commit)
+            last_commit["generation"] = generation
+            state_to_write["last_commit"] = last_commit
         state_to_write["untrusted_tasks"] = sorted(untrusted.intersection(task_ids))
         state_to_write["baseline_replaced_tasks"] = sorted(
             baseline_replaced.intersection(untrusted).intersection(task_ids)
@@ -593,6 +600,9 @@ def _write_state(
                 os.fsync(temporary.fileno())
             os.replace(temporary_name, pending_path)
             temporary_name = None
+            # The pending manifest must be durable before its external checkpoint
+            # can advance, even when the two locations are on different filesystems.
+            _fsync_directory(path.parent)
             _write_generation_checkpoint(
                 integrity_key_file, key, generation,
                 hashlib.sha256(manifest_bytes).hexdigest(),
@@ -613,6 +623,7 @@ def _write_state(
     finally:
         if temporary_name and os.path.exists(temporary_name):
             os.unlink(temporary_name)
+    return generation if integrity_key_file is not None else None
 
 
 def _sha256(path: Path) -> str:
@@ -644,12 +655,16 @@ def _walk_directory(root: Path, project: Path):
             yield file_path, "symlink" if file_path.is_symlink() else "file"
 
 
-def create_task_snapshot(
+def build_task_snapshot(
     project: Path, task: dict[str, Any],
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
 ) -> dict[str, Any] | None:
-    """Snapshot all declared files/folders for a task before marking it completed."""
+    """Build immutable snapshot files without activating a manifest entry.
+
+    The returned record is safe to add to a transaction's candidate manifest.
+    A crash before that manifest is committed leaves only an inactive artifact.
+    """
     project = project.resolve()
     declared = list(dict.fromkeys(task.get("files") or []))
     if not declared:
@@ -671,12 +686,14 @@ def create_task_snapshot(
     if missing:
         raise FileNotFoundError("Cannot complete this task; required paths are missing: " + ", ".join(missing))
 
-    snapshot_id = uuid.uuid4().hex[:12]
+    snapshot_id = uuid.uuid4().hex
     safe_task_id = "".join(ch if ch.isalnum() else "_" for ch in str(task.get("id", "task")))
     storage_root = _storage_root(project, storage_dir)
     snapshot_rel = f"snapshots/{safe_task_id}/{snapshot_id}"
     snapshot_root = storage_root / snapshot_rel
     data_root = snapshot_root / "files"
+    # Create a unique root; never merge into or overwrite a prior snapshot.
+    snapshot_root.mkdir(parents=True, exist_ok=False)
     entries: dict[str, dict[str, str]] = {}
 
     for target, relative in targets:
@@ -694,6 +711,8 @@ def create_task_snapshot(
                 backup_rel = rel
                 destination = data_root / Path(backup_rel)
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.exists() or destination.is_symlink():
+                    raise FileExistsError("Snapshot destination already exists: " + str(destination))
                 source_hash = _sha256(source)
                 shutil.copy2(source, destination)
                 backup_hash = _sha256(destination)
@@ -703,18 +722,65 @@ def create_task_snapshot(
                 entry["backup"] = (Path("files") / Path(backup_rel)).as_posix()
             entries[rel] = entry
 
-    state = _load_state(project, storage_dir, integrity_key_file)
-    state["tasks"][str(task["id"])] = {
+    # Persist every newly created directory bottom-up before a manifest can
+    # reference this snapshot. On Windows this is best-effort (directory
+    # handles cannot be fsynced portably).
+    directories = [p for p in snapshot_root.rglob("*") if p.is_dir()]
+    for directory in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+        _fsync_directory(directory)
+    _fsync_directory(snapshot_root)
+    task_root = snapshot_root.parent
+    _fsync_directory(task_root)
+    _fsync_directory(storage_root / "snapshots")
+    _fsync_directory(storage_root)
+
+    return {
         "title": str(task.get("title") or ""),
         "paths": declared,
         "snapshot": snapshot_rel,
         "entries": [entries[key] for key in sorted(entries)],
     }
+
+
+def create_task_snapshot(
+    project: Path, task: dict[str, Any],
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """Create a snapshot and immediately activate it (legacy single-operation API)."""
+    snapshot = build_task_snapshot(
+        project, task, storage_dir=storage_dir,
+        integrity_key_file=integrity_key_file,
+    )
+    if snapshot is None:
+        return None
+    state = _load_state(project, storage_dir, integrity_key_file)
+    state["tasks"][str(task["id"])] = snapshot
     _write_state(
         project, state, storage_dir, integrity_key_file,
         seal_task_ids={str(task["id"])} if integrity_key_file is not None else None,
     )
-    return state["tasks"][str(task["id"])]
+    return snapshot
+
+
+def remove_task_protection_from_state(state: dict[str, Any], task_id: str) -> dict[str, Any]:
+    """Return a logical manifest with one task no longer active; retain its files."""
+    result = json.loads(json.dumps(state))
+    task_key = str(task_id)
+    if not result.get("_planguard_legacy_unsealed"):
+        untrusted_before = _manifest_untrusted_tasks(result)
+        baseline_replaced_before = _manifest_baseline_replaced_tasks(result)
+        result["untrusted_tasks"] = sorted(untrusted_before.difference({task_key}))
+        result["baseline_replaced_tasks"] = sorted(
+            baseline_replaced_before.difference({task_key})
+        )
+    result.get("tasks", {}).pop(task_key, None)
+    return result
+
+
+def stage_remove_task_protection(state: dict[str, Any], task_id: str) -> dict[str, Any]:
+    """Transaction-friendly alias for the pure manifest transformation."""
+    return remove_task_protection_from_state(state, task_id)
 
 
 def ensure_task_snapshots(

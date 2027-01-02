@@ -847,7 +847,8 @@ def restore_protection_state(
     if checkpoint is None:
         raise RuntimeError("Cannot compensate protection state without an authenticated checkpoint.")
     state = json.loads(json.dumps(logical_state))
-    state.pop("integrity", None)
+    # Keep the prior authentication marker so _write_state can prove this is
+    # an authenticated state transition; it replaces the signature below.
     state["last_commit"] = {
         "kind": "compensating",
         "txn_id": str(txn_id),

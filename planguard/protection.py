@@ -626,6 +626,311 @@ def _write_state(
     return generation if integrity_key_file is not None else None
 
 
+def _install_marker_path(key_file: Path | str) -> Path:
+    return Path(str(Path(key_file).expanduser()) + ".install")
+
+
+def _marker_signing_bytes(marker: dict[str, Any]) -> bytes:
+    payload = {key: value for key, value in marker.items() if key != "marker_hmac"}
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _write_install_marker(
+    marker_path: Path,
+    marker: dict[str, Any],
+    key: bytes | None,
+    *,
+    no_replace: bool = False,
+) -> None:
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    if marker_path.is_symlink():
+        raise RuntimeError("The protection install marker cannot be a symbolic link.")
+    payload = dict(marker)
+    if key is not None:
+        payload["marker_hmac"] = hmac.new(
+            key, _marker_signing_bytes(payload), hashlib.sha256
+        ).hexdigest()
+    else:
+        payload["marker_hmac"] = None
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    temporary_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=marker_path.parent,
+            prefix=".install-", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_name = temporary.name
+            temporary.write(raw)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        if no_replace:
+            try:
+                os.link(temporary_name, marker_path)
+            except FileExistsError:
+                raise RuntimeError("The protection install marker already exists.")
+            except OSError as exc:
+                raise RuntimeError("Atomic no-overwrite marker installation is unavailable.") from exc
+            os.unlink(temporary_name)
+            temporary_name = None
+        else:
+            os.replace(temporary_name, marker_path)
+            temporary_name = None
+        if os.name == "posix":
+            os.chmod(marker_path, 0o600)
+        _fsync_directory(marker_path.parent)
+    finally:
+        if temporary_name and os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+
+
+def _read_install_marker(marker_path: Path) -> dict[str, Any]:
+    if marker_path.is_symlink():
+        raise RuntimeError("The protection install marker cannot be a symbolic link.")
+    if not marker_path.is_file():
+        raise RuntimeError("The protection install marker is missing.")
+    try:
+        data = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The protection install marker is unreadable.") from exc
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != 1
+        or data.get("state") not in {"IN_PROGRESS", "COMPLETE"}
+        or not isinstance(data.get("install_id"), str)
+        or not data.get("install_id")
+        or not isinstance(data.get("key_temp_name"), str)
+        or Path(data["key_temp_name"]).name != data["key_temp_name"]
+        or data["key_temp_name"] in {"", ".", ".."}
+    ):
+        raise RuntimeError("The protection install marker has an invalid format.")
+    return data
+
+
+def _verify_install_marker(marker: dict[str, Any], key: bytes) -> None:
+    fingerprint = hashlib.sha256(key).hexdigest()
+    if marker.get("key_fingerprint") != fingerprint:
+        raise RuntimeError("Protection key fingerprint does not match the install marker.")
+    signature = marker.get("marker_hmac")
+    if not isinstance(signature, str):
+        raise RuntimeError("Protection install marker authentication is missing.")
+    expected = hmac.new(key, _marker_signing_bytes(marker), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise RuntimeError("Protection install marker integrity check failed.")
+
+
+def _read_legacy_manifest_for_bootstrap(
+    manifest_path: Path,
+    checkpoint_path: Path,
+) -> dict[str, Any]:
+    if checkpoint_path.exists():
+        raise RuntimeError("protection_state_lost: checkpoint exists without an authenticated install marker.")
+    if not manifest_path.exists():
+        return {"tasks": {}}
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise RuntimeError("The legacy protection manifest is not a regular file.")
+    try:
+        state = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The legacy protection manifest is unreadable.") from exc
+    if not isinstance(state, dict) or not isinstance(state.get("tasks", {}), dict):
+        raise RuntimeError("The legacy protection manifest has an invalid format.")
+    if state.get("integrity") is not None:
+        raise RuntimeError("protection_state_lost: authenticated manifest has no install marker/checkpoint.")
+    state["_planguard_legacy_unsealed"] = True
+    state["untrusted_tasks"] = sorted(str(task_id) for task_id in state.get("tasks", {}))
+    return state
+
+
+def ensure_protection_install(
+    project: Path,
+    storage_dir: Path | str | None,
+    integrity_key_file: Path | str,
+) -> dict[str, Any]:
+    """Bootstrap or verify the authenticated protection installation.
+
+    Callers must hold the project's exclusive lock. The marker is written
+    before a new key is installed, and a key is never silently replaced.
+    """
+    project = project.resolve()
+    key_path = Path(integrity_key_file).expanduser()
+    if not key_path.is_absolute():
+        raise ValueError("The protection integrity key path must be absolute.")
+    marker_path = _install_marker_path(key_path)
+    checkpoint_path = _generation_checkpoint_path(key_path)
+    manifest_path = _state_path(project, storage_dir)
+    pending_path = manifest_path.with_name(".protected.pending")
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    if key_path.parent.is_symlink() or key_path.is_symlink():
+        raise RuntimeError("Protection key path cannot contain symbolic links.")
+
+    if marker_path.exists():
+        marker = _read_install_marker(marker_path)
+    else:
+        # Legacy authenticated installations can be adopted only after their
+        # existing key, manifest and checkpoint have independently verified.
+        if key_path.exists() and checkpoint_path.exists() and manifest_path.exists():
+            key = _get_integrity_key(project, storage_dir, key_path, create=False)
+            state = _load_state(project, storage_dir, key_path)
+            marker = {
+                "schema": 1, "state": "COMPLETE", "install_id": uuid.uuid4().hex,
+                "key_temp_name": ".key-install-" + uuid.uuid4().hex + ".tmp",
+                "key_fingerprint": hashlib.sha256(key).hexdigest(),
+                "created_at": str(int(__import__("time").time())),
+            }
+            _write_install_marker(marker_path, marker, key, no_replace=True)
+            _fsync_directory(marker_path.parent)
+            return state
+        if checkpoint_path.exists() and not key_path.exists():
+            raise RuntimeError("protection_state_lost: integrity key is missing while checkpoint exists.")
+        if manifest_path.exists():
+            initial_state = _read_legacy_manifest_for_bootstrap(manifest_path, checkpoint_path)
+        else:
+            initial_state = {"tasks": {}}
+        install_id = uuid.uuid4().hex
+        marker = {
+            "schema": 1,
+            "state": "IN_PROGRESS",
+            "install_id": install_id,
+            "key_temp_name": ".key-install-" + install_id + ".tmp",
+            "key_fingerprint": None,
+            "created_at": str(int(__import__("time").time())),
+        }
+        if key_path.exists():
+            existing_key = _get_integrity_key(project, storage_dir, key_path, create=False)
+            marker["key_fingerprint"] = hashlib.sha256(existing_key).hexdigest()
+            _write_install_marker(marker_path, marker, existing_key, no_replace=True)
+        else:
+            _write_install_marker(marker_path, marker, None, no_replace=True)
+    if marker["state"] == "COMPLETE":
+        key = _get_integrity_key(project, storage_dir, key_path, create=False)
+        _verify_install_marker(marker, key)
+        state = _load_state(project, storage_dir, key_path)
+        checkpoint = _read_generation_checkpoint(key_path, key)
+        if checkpoint is None or not manifest_path.is_file():
+            raise RuntimeError("protection_state_lost: completed install is missing authenticated state.")
+        raw_manifest = manifest_path.read_bytes()
+        if (
+            state.get("generation") != checkpoint["generation"]
+            or hashlib.sha256(raw_manifest).hexdigest() != checkpoint["manifest_sha256"]
+        ):
+            raise RuntimeError("Protection manifest and checkpoint disagree.")
+        _fsync_directory(marker_path.parent)
+        return state
+    if marker["state"] != "IN_PROGRESS":
+        raise RuntimeError("Protection install marker has an unsupported state.")
+
+    temp_key_path = key_path.parent / marker["key_temp_name"]
+    if marker.get("key_fingerprint") is None:
+        if key_path.exists():
+            raise RuntimeError("recovery_blocked: permanent key exists without marker registration.")
+        if temp_key_path.exists():
+            if temp_key_path.is_symlink() or not temp_key_path.is_file():
+                raise RuntimeError("recovery_blocked: temporary key is not a regular file.")
+            key = temp_key_path.read_bytes()
+            if len(key) != 32:
+                raise RuntimeError("recovery_blocked: temporary key has an invalid length.")
+        else:
+            key = secrets.token_bytes(32)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            descriptor = os.open(temp_key_path, flags, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(key)
+                stream.flush()
+                os.fsync(stream.fileno())
+            _fsync_directory(key_path.parent)
+        marker["key_fingerprint"] = hashlib.sha256(key).hexdigest()
+        _write_install_marker(marker_path, marker, key)
+    else:
+        if temp_key_path.is_symlink() or key_path.is_symlink():
+            raise RuntimeError("recovery_blocked: key path is a symbolic link.")
+        if key_path.exists():
+            key = _get_integrity_key(project, storage_dir, key_path, create=False)
+        elif temp_key_path.exists() and temp_key_path.is_file():
+            key = temp_key_path.read_bytes()
+            if len(key) != 32:
+                raise RuntimeError("recovery_blocked: temporary key has an invalid length.")
+        else:
+            raise RuntimeError("recovery_blocked: registered protection key is missing.")
+        _verify_install_marker(marker, key)
+
+    _verify_install_marker(marker, key)
+    if temp_key_path.exists():
+        if key_path.exists():
+            if not hmac.compare_digest(temp_key_path.read_bytes(), key_path.read_bytes()):
+                raise RuntimeError("recovery_blocked: temporary and permanent keys disagree.")
+            temp_key_path.unlink()
+        else:
+            try:
+                os.link(temp_key_path, key_path)
+                temp_key_path.unlink()
+            except FileExistsError:
+                existing = _get_integrity_key(project, storage_dir, key_path, create=False)
+                if not hmac.compare_digest(existing, key):
+                    raise RuntimeError("recovery_blocked: another key won bootstrap installation.")
+                temp_key_path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise RuntimeError("recovery_blocked: no safe no-overwrite key installation is available.") from exc
+        if os.name == "posix":
+            os.chmod(key_path, 0o600)
+        _fsync_directory(key_path.parent)
+
+    key = _get_integrity_key(project, storage_dir, key_path, create=False)
+    _verify_install_marker(marker, key)
+
+    if manifest_path.is_file() and checkpoint_path.exists():
+        state = _load_state(project, storage_dir, key_path)
+    elif checkpoint_path.exists() and not manifest_path.exists():
+        checkpoint = _read_generation_checkpoint(key_path, key)
+        recovered = _recover_pending_manifest(manifest_path, checkpoint, key) if checkpoint else None
+        if recovered is None:
+            raise RuntimeError("recovery_blocked: authenticated manifest is missing and pending is invalid.")
+        state = recovered
+    elif not checkpoint_path.exists() and not manifest_path.exists() and pending_path.is_file():
+        pending_bytes = pending_path.read_bytes()
+        pending_state = json.loads(pending_bytes.decode("utf-8"))
+        if (
+            pending_state.get("generation") != 1
+            or pending_state.get("last_commit", {}).get("kind") != "genesis"
+        ):
+            raise RuntimeError("recovery_blocked: bootstrap pending is not a generation-1 genesis.")
+        _verify_manifest_signature(pending_state, key)
+        _write_generation_checkpoint(
+            key_path, key, 1, hashlib.sha256(pending_bytes).hexdigest()
+        )
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        state = _load_state(project, storage_dir, key_path)
+    else:
+        # A first install or an upgrade from an unsigned legacy manifest.
+        if manifest_path.exists():
+            state = _read_legacy_manifest_for_bootstrap(manifest_path, checkpoint_path)
+        else:
+            state = {"tasks": {}}
+        state["last_commit"] = {
+            "kind": "genesis", "txn_id": None, "generation": None,
+            "generation_before": None, "plan_sha256_before": None,
+            "plan_sha256_after": None,
+        }
+        _write_state(project, state, storage_dir, key_path)
+        state = _load_state(project, storage_dir, key_path)
+
+    checkpoint = _read_generation_checkpoint(key_path, key)
+    if checkpoint is None or not manifest_path.is_file():
+        raise RuntimeError("recovery_blocked: bootstrap did not produce an authenticated manifest.")
+    manifest_bytes = manifest_path.read_bytes()
+    if (
+        state.get("generation") != checkpoint["generation"]
+        or hashlib.sha256(manifest_bytes).hexdigest() != checkpoint["manifest_sha256"]
+    ):
+        raise RuntimeError("recovery_blocked: bootstrap manifest/checkpoint mismatch.")
+    marker["state"] = "COMPLETE"
+    _write_install_marker(marker_path, marker, key)
+    _fsync_directory(marker_path.parent)
+    return state
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:

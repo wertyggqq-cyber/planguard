@@ -50,7 +50,15 @@ def _protection_integrity_key(
     """Accept an Electron-owned key path outside both the project and snapshot directory."""
     value = payload.get("protection_key_file")
     if not value:
-        return None
+        project_root = project.resolve()
+        project_id = hashlib.sha256(
+            os.path.normcase(str(project_root)).encode("utf-8")
+        ).hexdigest()[:32]
+        if storage_dir is not None:
+            storage_root = storage_dir.resolve()
+            base = storage_root.parent.parent if storage_root.parent.name == "protection" else storage_root.parent
+            return base / "protection-keys" / f"{project_id}.key"
+        return project_root.parent / ".planguard-keys" / f"{project_id}.key"
     raw = Path(str(value)).expanduser()
     if not raw.is_absolute():
         raise ValueError("Protection integrity key path must be absolute.")

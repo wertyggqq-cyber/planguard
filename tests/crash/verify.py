@@ -22,9 +22,13 @@ def assert_invariants(fixture: Fixture, crash: Mapping[str,Any],
                       final: Mapping[str,Any], result: Mapping[str,Any]) -> None:
     if result.get("status")!=fixture.status:
         raise AssertionError(f"{fixture.id}: expected status {fixture.status}, got {result.get('status')}")
-    if fixture.status!="ok":
+    if fixture.status=="blocked":
         if final.get("blocked")!="present": raise AssertionError(f"{fixture.id}: block marker not persisted")
         if final.get("plan")!=fixture.recovered.plan: raise AssertionError(f"{fixture.id}: blocked recovery changed PLAN")
+        return
+    if fixture.status=="rejected":
+        if final.get("plan")!=fixture.recovered.plan: raise AssertionError(f"{fixture.id}: rejected operation changed PLAN")
+        if final.get("blocked")!=fixture.recovered.blocked: raise AssertionError(f"{fixture.id}: rejected operation changed block state")
         return
     mg=final.get("manifest_generation"); cg=final.get("checkpoint_generation")
     # M1: no rollback; PREPARED_PREVIOUS may legitimately remain at G.

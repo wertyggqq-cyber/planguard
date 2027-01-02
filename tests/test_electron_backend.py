@@ -606,4 +606,5 @@ def test_dispatch_serializes_project_requests_with_project_lock(tmp_path, monkey
     assert not first.is_alive() and not second.is_alive()
     assert second_entered.is_set()
     assert sorted(results) == ["first", "second"]
-    assert (project / ".planguard" / "project.lock").is_file()
+    lock_files = list((project / ".planguard" / "locks").glob("*.lock"))
+    assert len(lock_files) == 1

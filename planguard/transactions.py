@@ -360,6 +360,8 @@ class TransactionManager:
                 and last.get("generation") == checkpoint["generation"]
                 and last.get("generation_before") == generation_before
                 and checkpoint["generation"] == generation_before + 1
+                and journal.get("committed_generation") == checkpoint["generation"]
+                and journal.get("committed_plan_sha256") == after
                 and last.get("plan_sha256_before") == before
                 and last.get("plan_sha256_after") == after
                 and plan_hash == after
@@ -434,14 +436,20 @@ class TransactionManager:
         staging_name = f".planguard-plan-{txn_id}.tmp"
         backup = self.plan_path.parent / backup_name
         staging = self.plan_path.parent / staging_name
-        _write_new_file(backup, old_bytes)
-        _write_new_file(staging, new_bytes)
-        if _sha_bytes(backup.read_bytes()) != _sha_bytes(old_bytes):
-            raise TransactionError("Plan backup verification failed.")
-        if _sha_bytes(staging.read_bytes()) != _sha_bytes(new_bytes):
-            raise TransactionError("Plan staging verification failed.")
-        _fsync_directory(self.plan_path.parent)
-        return backup_name, staging_name
+        try:
+            _write_new_file(backup, old_bytes)
+            _write_new_file(staging, new_bytes)
+            if _sha_bytes(backup.read_bytes()) != _sha_bytes(old_bytes):
+                raise TransactionError("Plan backup verification failed.")
+            if _sha_bytes(staging.read_bytes()) != _sha_bytes(new_bytes):
+                raise TransactionError("Plan staging verification failed.")
+            _fsync_directory(self.plan_path.parent)
+            return backup_name, staging_name
+        except Exception:
+            backup.unlink(missing_ok=True)
+            staging.unlink(missing_ok=True)
+            _fsync_directory(self.plan_path.parent)
+            raise
 
     def save_plan(
         self,
@@ -519,8 +527,10 @@ class TransactionManager:
                 },
                 "created_at": int(time.time()),
             }
-            self._write_journal(journal, key)
+            # From the start of replace publication, conservatively retain
+            # backups even if os.replace/dirsync raises ambiguously.
             journal_published = True
+            self._write_journal(journal, key)
 
             generation = commit_protection_state(
                 self.project,

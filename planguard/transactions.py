@@ -109,6 +109,8 @@ def _atomic_signed_write(path: Path, value: dict[str, Any], key: bytes, signatur
 def _read_signed(path: Path, key: bytes, signature_field: str, label: str) -> dict[str, Any]:
     if path.is_symlink() or not path.is_file():
         raise RecoveryBlocked(f"{label} is missing or is not a regular file.")
+    if path.stat().st_nlink != 1:
+        raise RecoveryBlocked(f"{label} has unexpected hard links.")
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -268,6 +270,7 @@ class TransactionManager:
         self._check_blocked(key)
         if not self.journal_path.exists():
             return
+        journal: dict[str, Any] | None = None
         try:
             journal = self._read_journal(key)
             # A visible journal with uncertain previous dirsync is made durable
@@ -276,20 +279,24 @@ class TransactionManager:
             journal = self._read_journal(key)
             ensure_protection_install(self.project, self.storage_dir, self.key_file)
             self._recover_journal(journal)
-        except RecoveryBlocked:
+        except RecoveryBlocked as exc:
+            if not self.blocked_path.exists():
+                txn_id = journal.get("txn_id") if journal is not None else None
+                self._write_blocked(str(exc), txn_id)
             raise
         except Exception as exc:
-            txn_id = None
-            try:
-                txn_id = journal.get("txn_id")  # type: ignore[possibly-undefined]
-            except Exception:
-                pass
+            txn_id = journal.get("txn_id") if journal is not None else None
             self._raise_blocked(f"recovery_failed: {exc}", txn_id)
 
     def _safe_plan_artifact(self, name: str) -> Path:
         path = self.plan_path.parent / name
         if path.parent.resolve() != self.plan_path.parent.resolve() or path.is_symlink():
             raise RecoveryBlocked("Unsafe plan backup/staging path.")
+        if path.exists():
+            info = path.stat(follow_symlinks=False)
+            import stat
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise RecoveryBlocked("Plan backup/staging artifact is not a unique regular file.")
         return path
 
     def _restore_plan_from_backup(self, journal: dict[str, Any]) -> None:
@@ -339,6 +346,11 @@ class TransactionManager:
         try:
             tx_dir.rmdir()
         except OSError:
+            pass
+        try:
+            _fsync_directory(tx_dir.parent)
+        except OSError:
+            # The transaction directory may already have been removed.
             pass
         _fsync_directory(self.plan_path.parent)
         _fsync_directory(self.store_root)
@@ -503,6 +515,7 @@ class TransactionManager:
         _write_new_file(backup_manifest_path, raw_manifest)
         _fsync_directory(backup_manifest_path.parent)
         _fsync_directory(backup_manifest_path.parent.parent)
+        _fsync_directory(self.store_root)
         backup_name = staging_name = None
         journal_published = False
         journal: dict[str, Any] | None = None

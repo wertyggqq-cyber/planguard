@@ -124,6 +124,18 @@ def _verify_manifest_signature(state: dict[str, Any], key: bytes) -> None:
         )
 
 
+def _fsync_file(path: Path) -> None:
+    """Flush file contents before making a manifest reference durable."""
+    descriptor = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("Expected a regular file for fsync: " + str(path))
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _fsync_directory(directory: Path) -> None:
     if os.name != "posix":
         return
@@ -1166,6 +1178,7 @@ def build_task_snapshot(
                     raise FileExistsError("Snapshot destination already exists: " + str(destination))
                 source_hash = _sha256(source)
                 shutil.copy2(source, destination)
+                _fsync_file(destination)
                 backup_hash = _sha256(destination)
                 if source_hash != backup_hash:
                     raise RuntimeError("A protected file changed while its snapshot was being created: " + rel)

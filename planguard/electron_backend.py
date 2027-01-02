@@ -438,17 +438,14 @@ def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
     if not project.is_dir():
         return _dispatch_unlocked(method, payload)
 
-    protection_key_value = payload.get("protection_key_file")
     protection_dir_value = payload.get("protection_dir")
     project_id = hashlib.sha256(
         os.path.normcase(str(project)).encode("utf-8")
     ).hexdigest()[:32]
-    if protection_key_value:
-        key_path = Path(str(protection_key_value)).expanduser()
-        lock_root = key_path.parent / ".locks"
-    elif protection_dir_value:
+    if protection_dir_value:
         storage = _protection_storage(payload, project)
         assert storage is not None
+        # Do not create a missing integrity-key parent merely to obtain a lock.
         lock_root = storage.parent / ".locks"
     else:
         lock_root = project / ".planguard" / "locks"

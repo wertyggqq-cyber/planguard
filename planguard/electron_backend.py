@@ -26,6 +26,7 @@ from .protection import (
     validate_protected_paths,
 )
 from .validator import PlanValidator, ValidationResult
+from .transactions import TransactionManager
 
 
 def _protection_storage(payload: dict[str, Any], project: Path) -> Path | None:
@@ -238,7 +239,10 @@ def _save_plan(
     if not new_tasks:
         raise ValueError("The plan must contain at least one task.")
 
-    old_tasks = PlanParser().parse_file(plan) if plan.is_file() else []
+    if not plan.is_file():
+        raise FileNotFoundError("Plan file not found: " + str(plan))
+    expected_plan_sha256 = hashlib.sha256(plan.read_bytes()).hexdigest()
+    old_tasks = PlanParser().parse_file(plan)
     old_by_id = {task["id"]: task for task in old_tasks}
     authorized_baselines = {str(task_id) for task_id in (baseline_task_ids or set())}
     newly_completed = [
@@ -259,29 +263,15 @@ def _save_plan(
 
     protection_dir = _protection_storage(payload, project)
     integrity_key_file = _protection_integrity_key(payload, project, protection_dir)
-    created_snapshots = []
-    try:
-        for task in newly_completed:
-            snapshot = create_task_snapshot(
-                project, task, storage_dir=protection_dir,
-                integrity_key_file=integrity_key_file,
-            )
-            if snapshot is not None:
-                created_snapshots.append(task["id"])
-        _write_plan(plan, content)
-    except Exception:
-        for task_id in created_snapshots:
-            remove_task_protection(
-                project, task_id, storage_dir=protection_dir,
-                integrity_key_file=integrity_key_file,
-            )
-        raise
-
-    for task in reopened:
-        remove_task_protection(
-            project, task["id"], storage_dir=protection_dir,
-            integrity_key_file=integrity_key_file,
-        )
+    manager = TransactionManager(
+        project, plan, protection_dir, integrity_key_file
+    )
+    manager.save_plan(
+        content,
+        newly_completed,
+        reopened,
+        expected_plan_sha256=expected_plan_sha256,
+    )
 
     return _load_project({"project_dir": str(project), "plan_file": str(plan)})
 

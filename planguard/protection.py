@@ -359,6 +359,8 @@ def resolve_pending_write_state(
     if key_path.exists():
         key = _get_integrity_key(project, storage_dir, key_path, create=False)
         checkpoint = _read_generation_checkpoint(key_path, key)
+        if checkpoint is not None:
+            _fsync_directory(checkpoint_path.parent)
     elif checkpoint_path.exists() or pending_path.exists() or manifest_path.exists():
         # Legacy unsigned manifests may be inspected only when no key has ever
         # been provisioned; pending writes cannot be safely resolved without it.
@@ -943,6 +945,7 @@ def ensure_protection_install(
     if marker["state"] == "COMPLETE":
         key = _get_integrity_key(project, storage_dir, key_path, create=False)
         _verify_install_marker(marker, key)
+        resolve_pending_write_state(project, storage_dir, key_path)
         checkpoint = _read_generation_checkpoint(key_path, key)
         if checkpoint is None or not manifest_path.is_file():
             raise RuntimeError("protection_state_lost: completed install is missing authenticated state.")
@@ -1017,6 +1020,7 @@ def ensure_protection_install(
 
     key = _get_integrity_key(project, storage_dir, key_path, create=False)
     _verify_install_marker(marker, key)
+    resolve_pending_write_state(project, storage_dir, key_path)
 
     if manifest_path.is_file() and checkpoint_path.exists():
         state = _load_state(project, storage_dir, key_path)

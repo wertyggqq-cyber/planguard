@@ -51,6 +51,11 @@ def _git_output(args: List[str], root: Path) -> str:
     return result.stdout
 
 
+def _is_planguard_internal_path(value: str) -> bool:
+    parts = value.replace("\\", "/").split("/")
+    return any(part == ".planguard" or part.startswith(".planguard-") for part in parts)
+
+
 def get_git_changed_files(root: Path) -> List[str]:
     """
     Return tracked, staged, and untracked files relative to HEAD.
@@ -73,7 +78,8 @@ def get_git_changed_files(root: Path) -> List[str]:
         raise RuntimeError(f"Не удалось получить изменения Git: {exc}") from exc
 
     paths = changed.split("\0") + untracked.split("\0")
-    return sorted({path.replace("\\", "/") for path in paths if path.strip()})
+    normalized = {path.replace("\\", "/") for path in paths if path.strip()}
+    return sorted(path for path in normalized if not _is_planguard_internal_path(path))
 
 
 def resolve_plan_path(plan_arg: str, root: Optional[Path] = None) -> Path:
@@ -205,6 +211,7 @@ def get_local_entries(root: Path, plan_path: Path) -> List[dict]:
         visible_directories = sorted(
             name for name in directories
             if name not in ignored_dirs
+            and not name.startswith(".planguard-")
             and not (current_path / name).is_symlink()
         )
         for name in visible_directories:
@@ -213,7 +220,12 @@ def get_local_entries(root: Path, plan_path: Path) -> List[dict]:
         directories[:] = [name for name in visible_directories if name not in pruned_dirs]
         for name in filenames:
             path = current_path / name
-            if path.is_symlink() or path.resolve() == plan_resolved or path.suffix == ".pyc":
+            if (
+                path.is_symlink()
+                or path.resolve() == plan_resolved
+                or path.suffix == ".pyc"
+                or name.startswith(".planguard-")
+            ):
                 continue
             entries.append({"path": path.relative_to(root).as_posix(), "kind": "file", "status": "present"})
 
@@ -274,7 +286,7 @@ def get_git_change_entries(root: Path) -> List[dict]:
     # as a user change, even in repositories that do not ignore it.
     entries = {
         path: item for path, item in entries.items()
-        if path.split("/", 1)[0] != ".planguard"
+        if not _is_planguard_internal_path(path)
     }
 
     tracked_output = _git_output(["ls-files", "-z"], root)

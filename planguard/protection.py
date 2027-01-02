@@ -1319,27 +1319,17 @@ def ensure_task_snapshots(
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Check completed tasks for a trusted baseline without silently creating one."""
+    """Read-only check for completed-task baselines.
+
+    Manifest changes (stale entry removal, trust changes and new baselines)
+    belong to the transaction Service Layer, never to validation.
+    """
     state = _load_state(project, storage_dir, integrity_key_file)
     saved_tasks = state.get("tasks", {})
-    done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
-    stale_ids = [str(task_id) for task_id in saved_tasks if str(task_id) not in done_ids]
-    if stale_ids:
-        if not state.get("_planguard_legacy_unsealed"):
-            untrusted_before = _manifest_untrusted_tasks(state)
-            baseline_replaced_before = _manifest_baseline_replaced_tasks(state)
-            state["untrusted_tasks"] = sorted(untrusted_before.difference(stale_ids))
-            state["baseline_replaced_tasks"] = sorted(
-                baseline_replaced_before.difference(stale_ids)
-            )
-        for task_id in stale_ids:
-            saved_tasks.pop(task_id, None)
-        _write_state(project, state, storage_dir, integrity_key_file)
-
     untrusted_tasks = _manifest_untrusted_tasks(state)
     baseline_replaced_tasks = _manifest_baseline_replaced_tasks(state)
+    done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
     issues: list[dict[str, Any]] = []
-    state_changed = False
 
     for task in tasks:
         if not task.get("done"):
@@ -1394,19 +1384,25 @@ def ensure_task_snapshots(
         ):
             continue
 
-        # A changed completed-task definition must never silently turn the
-        # current workspace into a newly trusted baseline. Keep the old
-        # snapshot for forensics, mark this task untrusted, and require an
-        # explicit reopen -> complete action to establish a new baseline.
-        untrusted_tasks.add(task_id)
-        baseline_replaced_tasks.add(task_id)
-        state_changed = True
+        issues.append({
+            "level": "warning",
+            "code": (
+                "protection_baseline_replaced"
+                if task_id in baseline_replaced_tasks
+                else "protection_manifest_untrusted"
+            ),
+            "message": "Completed task definition differs from its stored protection baseline.",
+            "file": declared[0],
+            "missing_paths": [],
+            "task_id": task_id,
+            "task_title": title,
+            "restore_available": False,
+            "kind": "manifest",
+        })
 
-    if state_changed:
-        state["untrusted_tasks"] = sorted(untrusted_tasks)
-        state["baseline_replaced_tasks"] = sorted(baseline_replaced_tasks)
-        _write_state(project, state, storage_dir, integrity_key_file)
-
+    # Entries for tasks no longer completed are intentionally left untouched
+    # here; the save-plan transaction removes them together with the plan edit.
+    _ = done_ids
     return issues
 
 

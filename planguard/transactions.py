@@ -258,7 +258,7 @@ class TransactionManager:
             marker = Path(str(self.key_file) + ".install")
             pending = self.manifest_path.with_name(".protected.pending")
             checkpoint = Path(str(self.key_file) + ".state")
-            if marker.exists():
+            if marker.exists() or self.key_file.exists():
                 ensure_protection_install(self.project, self.storage_dir, self.key_file)
             elif pending.exists() or checkpoint.exists() or self.manifest_path.exists():
                 resolve_pending_write_state(self.project, self.storage_dir, self.key_file)

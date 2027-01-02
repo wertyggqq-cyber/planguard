@@ -560,53 +560,54 @@ def _load_state(
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
 ) -> dict[str, Any]:
+    """Passively read an already recovered and authenticated protection state.
+
+    This function never installs/removes pending files, rewrites manifests, or
+    deletes keys. Call resolve_pending_write_state under the project lock first.
+    """
     path = _state_path(project, storage_dir)
-    if path.parent.is_symlink() or path.is_symlink():
+    pending_path = path.with_name(".protected.pending")
+    if path.parent.is_symlink() or path.is_symlink() or pending_path.is_symlink():
         raise RuntimeError("PlanGuard's protection storage cannot contain symbolic links.")
+    if pending_path.exists():
+        raise RuntimeError("Protection pending state exists; recovery must run before reading.")
+
     if not path.is_file():
         if integrity_key_file is not None:
             checkpoint_path = _generation_checkpoint_path(integrity_key_file)
             if checkpoint_path.is_symlink():
                 raise RuntimeError("The protection generation checkpoint cannot be a symbolic link.")
             if checkpoint_path.exists():
-                key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
-                checkpoint = _read_generation_checkpoint(integrity_key_file, key)
-                recovered = _recover_pending_manifest(path, checkpoint, key) if checkpoint else None
-                if recovered is None:
-                    raise RuntimeError(
-                        "The authenticated protection manifest is missing while its generation checkpoint still exists."
-                    )
-            else:
-                try:
-                    _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
-                except RuntimeError as exc:
-                    if "integrity key is missing" in str(exc):
-                        return {"tasks": {}}
-                    raise
-                # Never delete a key during passive loading. A caller holding
-                # the project lock must complete or reject bootstrap explicitly.
-                marker_path = _install_marker_path(integrity_key_file)
-                if marker_path.exists():
-                    marker = _read_install_marker(marker_path)
-                    if marker.get("state") == "COMPLETE":
-                        raise RuntimeError("protection_state_lost: completed install has no manifest/checkpoint.")
-                    raise RuntimeError("Protection bootstrap recovery is required before loading state.")
-                return {"tasks": {}}
-        else:
+                raise RuntimeError(
+                    "The authenticated protection manifest is missing while its checkpoint exists."
+                )
+            marker_path = _install_marker_path(integrity_key_file)
+            if marker_path.exists():
+                marker = _read_install_marker(marker_path)
+                if marker.get("state") == "COMPLETE":
+                    raise RuntimeError("protection_state_lost: completed install has no manifest/checkpoint.")
+                raise RuntimeError("Protection bootstrap recovery is required before reading.")
+            try:
+                _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+            except RuntimeError as exc:
+                if "integrity key is missing" in str(exc):
+                    return {"tasks": {}}
+                raise
+            # A key without an authenticated state is never deleted by a read.
             return {"tasks": {}}
+        return {"tasks": {}}
+
     try:
         manifest_bytes = path.read_bytes()
         data = json.loads(manifest_bytes.decode("utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("The PlanGuard protection manifest is unreadable.") from exc
     if not isinstance(data, dict) or not isinstance(data.get("tasks", {}), dict):
         raise RuntimeError("The PlanGuard protection manifest has an invalid format.")
     data.setdefault("tasks", {})
     format_version = data.get("format_version", 1)
     if type(format_version) is not int or format_version not in {1, 2}:
-        raise RuntimeError(
-            "The PlanGuard protection manifest uses an unsupported format version."
-        )
+        raise RuntimeError("The PlanGuard protection manifest uses an unsupported format version.")
 
     signature = data.get("integrity")
     if signature is None:
@@ -624,8 +625,6 @@ def _load_state(
                 raise RuntimeError(
                     "The protection generation checkpoint exists but the manifest authentication metadata is missing."
                 )
-            # Existing pre-authentication manifests are accepted only when no
-            # key has ever been established for this project. They remain untrusted.
             data["_planguard_legacy_unsealed"] = True
             data["untrusted_tasks"] = sorted(str(task_id) for task_id in data["tasks"])
         return data
@@ -636,31 +635,16 @@ def _load_state(
         )
     key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
     _verify_manifest_signature(data, key)
-
     checkpoint = _read_generation_checkpoint(integrity_key_file, key)
     if checkpoint is None:
         raise RuntimeError(
             "The authenticated protection generation checkpoint is missing. Refusing to accept a potentially replayed manifest."
         )
-
-    pending_path = path.with_name(".protected.pending")
     current_digest = hashlib.sha256(manifest_bytes).hexdigest()
     if current_digest != checkpoint["manifest_sha256"]:
-        recovered = _recover_pending_manifest(path, checkpoint, key)
-        if recovered is None:
-            raise RuntimeError(
-                "The authenticated protection manifest does not match its generation checkpoint. A rollback or snapshot-store modification was detected."
-            )
-        data = recovered
-    else:
-        if data.get("generation") != checkpoint["generation"]:
-            raise RuntimeError(
-                "The authenticated protection manifest generation does not match its checkpoint."
-            )
-        if pending_path.is_symlink():
-            raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
-        if pending_path.exists():
-            pending_path.unlink()
+        raise RuntimeError("The authenticated protection manifest does not match its checkpoint; recovery is required.")
+    if data.get("generation") != checkpoint["generation"]:
+        raise RuntimeError("The authenticated protection manifest generation does not match its checkpoint.")
 
     _manifest_untrusted_tasks(data)
     return data

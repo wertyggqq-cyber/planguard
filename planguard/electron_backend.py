@@ -1,6 +1,7 @@
 """JSON-lines backend for the Electron desktop application."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,14 +17,14 @@ from .cli import (
     get_local_entries,
 )
 from .parser import PlanParser
+from .project_lock import ProjectLock
 from .protection import (
-    create_task_snapshot,
     ensure_task_snapshots,
-    remove_task_protection,
     restore_protected_path,
     validate_protected_paths,
 )
 from .validator import PlanValidator, ValidationResult
+from .transactions import TransactionManager
 
 
 def _protection_storage(payload: dict[str, Any], project: Path) -> Path | None:
@@ -48,7 +49,15 @@ def _protection_integrity_key(
     """Accept an Electron-owned key path outside both the project and snapshot directory."""
     value = payload.get("protection_key_file")
     if not value:
-        return None
+        project_root = project.resolve()
+        project_id = hashlib.sha256(
+            os.path.normcase(str(project_root)).encode("utf-8")
+        ).hexdigest()[:32]
+        if storage_dir is not None:
+            storage_root = storage_dir.resolve()
+            base = storage_root.parent.parent if storage_root.parent.name == "protection" else storage_root.parent
+            return base / "protection-keys" / f"{project_id}.key"
+        return project_root.parent / ".planguard-keys" / f"{project_id}.key"
     raw = Path(str(value)).expanduser()
     if not raw.is_absolute():
         raise ValueError("Protection integrity key path must be absolute.")
@@ -228,7 +237,12 @@ def _save_plan(
     if not new_tasks:
         raise ValueError("The plan must contain at least one task.")
 
-    old_tasks = PlanParser().parse_file(plan) if plan.is_file() else []
+    if not plan.is_file():
+        raise FileNotFoundError("Plan file not found: " + str(plan))
+    old_plan_bytes = plan.read_bytes()
+    old_plan_text = old_plan_bytes.decode("utf-8")
+    expected_plan_sha256 = hashlib.sha256(old_plan_bytes).hexdigest()
+    old_tasks = PlanParser().parse(old_plan_text)
     old_by_id = {task["id"]: task for task in old_tasks}
     authorized_baselines = {str(task_id) for task_id in (baseline_task_ids or set())}
     newly_completed = [
@@ -249,29 +263,15 @@ def _save_plan(
 
     protection_dir = _protection_storage(payload, project)
     integrity_key_file = _protection_integrity_key(payload, project, protection_dir)
-    created_snapshots = []
-    try:
-        for task in newly_completed:
-            snapshot = create_task_snapshot(
-                project, task, storage_dir=protection_dir,
-                integrity_key_file=integrity_key_file,
-            )
-            if snapshot is not None:
-                created_snapshots.append(task["id"])
-        _write_plan(plan, content)
-    except Exception:
-        for task_id in created_snapshots:
-            remove_task_protection(
-                project, task_id, storage_dir=protection_dir,
-                integrity_key_file=integrity_key_file,
-            )
-        raise
-
-    for task in reopened:
-        remove_task_protection(
-            project, task["id"], storage_dir=protection_dir,
-            integrity_key_file=integrity_key_file,
-        )
+    manager = TransactionManager(
+        project, plan, protection_dir, integrity_key_file
+    )
+    manager.save_plan(
+        content,
+        newly_completed,
+        reopened,
+        expected_plan_sha256=expected_plan_sha256,
+    )
 
     return _load_project({"project_dir": str(project), "plan_file": str(plan)})
 
@@ -392,7 +392,7 @@ def _create_plan(payload: dict[str, Any]) -> dict[str, str]:
     return {"plan_file": str(plan), "created": True}
 
 
-def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
+def _dispatch_unlocked(method: str, payload: dict[str, Any] | None = None) -> Any:
     """Dispatch one explicitly supported desktop operation."""
     payload = payload or {}
     if not isinstance(payload, dict):
@@ -414,6 +414,53 @@ def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
     if method == "restore_protected_path":
         return _restore_path(payload)
     raise ValueError("Unsupported backend operation: " + str(method))
+
+
+
+def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
+    """Serialize every project operation through one persistent project lock.
+
+    This is the backend's service boundary: reads and writes share the same
+    exclusive gate, so nested protection helpers cannot race one another.
+    Recovery is added to this gate when the transaction manager is integrated.
+    """
+    payload = payload or {}
+    if method == "get_version":
+        return _dispatch_unlocked(method, payload)
+
+    project_value = str(payload.get("project_dir") or "").strip()
+    if not project_value:
+        return _dispatch_unlocked(method, payload)
+
+    project = Path(project_value).expanduser().resolve()
+    if not project.is_dir():
+        return _dispatch_unlocked(method, payload)
+
+    protection_dir_value = payload.get("protection_dir")
+    project_id = hashlib.sha256(
+        os.path.normcase(str(project)).encode("utf-8")
+    ).hexdigest()[:32]
+    if protection_dir_value:
+        storage = _protection_storage(payload, project)
+        assert storage is not None
+        # Do not create a missing integrity-key parent merely to obtain a lock.
+        lock_root = storage.parent / ".locks"
+    else:
+        lock_root = project / ".planguard" / "locks"
+
+    lock_path = lock_root / f"{project_id}.lock"
+    with ProjectLock(lock_path):
+        plan_value = str(payload.get("plan_file") or "PLAN.txt").strip() or "PLAN.txt"
+        plan_path = Path(plan_value).expanduser()
+        if not plan_path.is_absolute():
+            plan_path = project / plan_value
+        plan_path = plan_path.resolve()
+        protection_dir = _protection_storage(payload, project)
+        integrity_key_file = _protection_integrity_key(payload, project, protection_dir)
+        TransactionManager(
+            project, plan_path, protection_dir, integrity_key_file
+        ).recover_if_needed()
+        return _dispatch_unlocked(method, payload)
 
 
 def handle_request(request: Any) -> dict[str, Any]:

@@ -124,6 +124,18 @@ def _verify_manifest_signature(state: dict[str, Any], key: bytes) -> None:
         )
 
 
+def _fsync_file(path: Path) -> None:
+    """Flush file contents before making a manifest reference durable."""
+    descriptor = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("Expected a regular file for fsync: " + str(path))
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _fsync_directory(directory: Path) -> None:
     if os.name != "posix":
         return
@@ -326,6 +338,169 @@ def _get_integrity_key(
     return key
 
 
+def resolve_pending_write_state(
+    project: Path,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the internal pending/checkpoint/manifest protocol under EX lock.
+
+    This is the only function allowed to install or remove .protected.pending.
+    _load_state is intentionally passive and refuses to read while recovery is
+    needed.
+    """
+    project = project.resolve()
+    manifest_path = _state_path(project, storage_dir)
+    pending_path = manifest_path.with_name(".protected.pending")
+    if manifest_path.parent.is_symlink() or manifest_path.is_symlink() or pending_path.is_symlink():
+        raise RuntimeError("Protection state paths cannot be symbolic links.")
+    if integrity_key_file is None:
+        if pending_path.exists():
+            raise RuntimeError("recovery_blocked: pending protection state has no verification key.")
+        if manifest_path.exists():
+            return None
+        return None
+
+    key_path = Path(integrity_key_file).expanduser()
+    checkpoint_path = _generation_checkpoint_path(key_path)
+    if pending_path.exists() and not pending_path.is_file():
+        raise RuntimeError("recovery_blocked: pending protection state is not a regular file.")
+
+    key: bytes | None = None
+    checkpoint: dict[str, Any] | None = None
+    if key_path.exists():
+        key = _get_integrity_key(project, storage_dir, key_path, create=False)
+        checkpoint = _read_generation_checkpoint(key_path, key)
+        if checkpoint is not None:
+            _fsync_directory(checkpoint_path.parent)
+    elif checkpoint_path.exists() or pending_path.exists() or manifest_path.exists():
+        # Legacy unsigned manifests may be inspected only when no key has ever
+        # been provisioned; pending writes cannot be safely resolved without it.
+        if pending_path.exists() or checkpoint_path.exists():
+            raise RuntimeError("protection_state_lost: integrity key is missing.")
+        return None
+
+    if not pending_path.exists():
+        if checkpoint_path.exists():
+            if not manifest_path.is_file() or key is None or checkpoint is None:
+                raise RuntimeError("recovery_blocked: authenticated manifest is missing.")
+            raw_manifest = manifest_path.read_bytes()
+            try:
+                current = json.loads(raw_manifest.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError("recovery_blocked: manifest is unreadable.") from exc
+            _verify_manifest_signature(current, key)
+            if (
+                current.get("generation") != checkpoint["generation"]
+                or hashlib.sha256(raw_manifest).hexdigest() != checkpoint["manifest_sha256"]
+            ):
+                raise RuntimeError("recovery_blocked: manifest does not match checkpoint.")
+            _fsync_directory(manifest_path.parent)
+            _fsync_directory(checkpoint_path.parent)
+            return current
+        return None
+
+    if key is None:
+        raise RuntimeError("recovery_blocked: pending protection state has no key.")
+    try:
+        pending_bytes = pending_path.read_bytes()
+        pending = json.loads(pending_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("recovery_blocked: pending protection state is unreadable.") from exc
+    if (
+        not isinstance(pending, dict)
+        or type(pending.get("generation")) is not int
+        or pending["generation"] < 1
+        or not isinstance(pending.get("tasks"), dict)
+    ):
+        raise RuntimeError("recovery_blocked: pending protection state has an invalid schema.")
+    _verify_manifest_signature(pending, key)
+    pending_digest = hashlib.sha256(pending_bytes).hexdigest()
+    pending_generation = pending["generation"]
+
+    if checkpoint is None:
+        marker_path = _install_marker_path(key_path)
+        marker = _read_install_marker(marker_path) if marker_path.exists() else None
+        if (
+            marker is None
+            or marker.get("state") != "IN_PROGRESS"
+            or pending_generation != 1
+            or pending.get("last_commit", {}).get("kind") != "genesis"
+        ):
+            raise RuntimeError("recovery_blocked: pending state cannot initialize a checkpoint.")
+        _write_generation_checkpoint(key_path, key, 1, pending_digest)
+        _fsync_directory(checkpoint_path.parent)
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        return pending
+
+    manifest: dict[str, Any] | None = None
+    manifest_digest: str | None = None
+    manifest_generation: int | None = None
+    if manifest_path.is_file():
+        manifest_bytes = manifest_path.read_bytes()
+        try:
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("recovery_blocked: current manifest is unreadable.") from exc
+        _verify_manifest_signature(manifest, key)
+        manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+        manifest_generation = manifest.get("generation")
+
+    # W1: the external checkpoint still identifies the old manifest. Pending
+    # is authenticated but was never committed; discard it and retain G.
+    if (
+        manifest is not None
+        and manifest_generation == checkpoint["generation"]
+        and manifest_digest == checkpoint["manifest_sha256"]
+        and pending_generation == checkpoint["generation"] + 1
+    ):
+        pending_path.unlink()
+        _fsync_directory(manifest_path.parent)
+        return manifest
+
+    # W3: the manifest already matches the checkpoint; a leftover pending
+    # file is stale. At the same generation it must be byte-identical.
+    if (
+        manifest is not None
+        and manifest_generation == checkpoint["generation"]
+        and manifest_digest == checkpoint["manifest_sha256"]
+        and pending_generation <= checkpoint["generation"]
+    ):
+        if pending_generation == checkpoint["generation"] and pending_digest != checkpoint["manifest_sha256"]:
+            raise RuntimeError("recovery_blocked: pending digest conflicts with current checkpoint.")
+        pending_path.unlink()
+        _fsync_directory(manifest_path.parent)
+        return manifest
+
+    # W2: checkpoint advanced and pending is its authenticated manifest.
+    if (
+        manifest is None
+        and pending_generation == checkpoint["generation"] == 1
+        and pending_digest == checkpoint["manifest_sha256"]
+        and pending.get("last_commit", {}).get("kind") == "genesis"
+    ):
+        marker_path = _install_marker_path(key_path)
+        marker = _read_install_marker(marker_path) if marker_path.exists() else None
+        if marker is None or marker.get("state") != "IN_PROGRESS":
+            raise RuntimeError("recovery_blocked: missing manifest is not an active genesis bootstrap.")
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        return pending
+
+    if (
+        manifest is not None
+        and pending_generation == checkpoint["generation"]
+        and pending_digest == checkpoint["manifest_sha256"]
+        and manifest_generation == checkpoint["generation"] - 1
+    ):
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        return pending
+
+    raise RuntimeError("recovery_blocked: unexpected pending/manifest/checkpoint combination.")
+
+
 def _manifest_untrusted_tasks(state: dict[str, Any]) -> set[str]:
     tasks = state.get("tasks", {})
     if not isinstance(tasks, dict):
@@ -411,48 +586,54 @@ def _load_state(
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
 ) -> dict[str, Any]:
+    """Passively read an already recovered and authenticated protection state.
+
+    This function never installs/removes pending files, rewrites manifests, or
+    deletes keys. Call resolve_pending_write_state under the project lock first.
+    """
     path = _state_path(project, storage_dir)
-    if path.parent.is_symlink() or path.is_symlink():
+    pending_path = path.with_name(".protected.pending")
+    if path.parent.is_symlink() or path.is_symlink() or pending_path.is_symlink():
         raise RuntimeError("PlanGuard's protection storage cannot contain symbolic links.")
+    if pending_path.exists():
+        raise RuntimeError("Protection pending state exists; recovery must run before reading.")
+
     if not path.is_file():
         if integrity_key_file is not None:
             checkpoint_path = _generation_checkpoint_path(integrity_key_file)
             if checkpoint_path.is_symlink():
                 raise RuntimeError("The protection generation checkpoint cannot be a symbolic link.")
             if checkpoint_path.exists():
-                key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
-                checkpoint = _read_generation_checkpoint(integrity_key_file, key)
-                recovered = _recover_pending_manifest(path, checkpoint, key) if checkpoint else None
-                if recovered is None:
-                    raise RuntimeError(
-                        "The authenticated protection manifest is missing while its generation checkpoint still exists."
-                    )
-            else:
-                try:
-                    _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
-                except RuntimeError as exc:
-                    if "integrity key is missing" in str(exc):
-                        return {"tasks": {}}
-                    raise
-                # A key without either a manifest or a generation checkpoint is an
-                # interrupted first write. No authenticated snapshot was committed.
-                Path(integrity_key_file).unlink(missing_ok=True)
-                return {"tasks": {}}
-        else:
+                raise RuntimeError(
+                    "The authenticated protection manifest is missing while its checkpoint exists."
+                )
+            marker_path = _install_marker_path(integrity_key_file)
+            if marker_path.exists():
+                marker = _read_install_marker(marker_path)
+                if marker.get("state") == "COMPLETE":
+                    raise RuntimeError("protection_state_lost: completed install has no manifest/checkpoint.")
+                raise RuntimeError("Protection bootstrap recovery is required before reading.")
+            try:
+                _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+            except RuntimeError as exc:
+                if "integrity key is missing" in str(exc):
+                    return {"tasks": {}}
+                raise
+            # A key without an authenticated state is never deleted by a read.
             return {"tasks": {}}
+        return {"tasks": {}}
+
     try:
         manifest_bytes = path.read_bytes()
         data = json.loads(manifest_bytes.decode("utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("The PlanGuard protection manifest is unreadable.") from exc
     if not isinstance(data, dict) or not isinstance(data.get("tasks", {}), dict):
         raise RuntimeError("The PlanGuard protection manifest has an invalid format.")
     data.setdefault("tasks", {})
     format_version = data.get("format_version", 1)
     if type(format_version) is not int or format_version not in {1, 2}:
-        raise RuntimeError(
-            "The PlanGuard protection manifest uses an unsupported format version."
-        )
+        raise RuntimeError("The PlanGuard protection manifest uses an unsupported format version.")
 
     signature = data.get("integrity")
     if signature is None:
@@ -470,8 +651,6 @@ def _load_state(
                 raise RuntimeError(
                     "The protection generation checkpoint exists but the manifest authentication metadata is missing."
                 )
-            # Existing pre-authentication manifests are accepted only when no
-            # key has ever been established for this project. They remain untrusted.
             data["_planguard_legacy_unsealed"] = True
             data["untrusted_tasks"] = sorted(str(task_id) for task_id in data["tasks"])
         return data
@@ -482,31 +661,16 @@ def _load_state(
         )
     key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
     _verify_manifest_signature(data, key)
-
     checkpoint = _read_generation_checkpoint(integrity_key_file, key)
     if checkpoint is None:
         raise RuntimeError(
             "The authenticated protection generation checkpoint is missing. Refusing to accept a potentially replayed manifest."
         )
-
-    pending_path = path.with_name(".protected.pending")
     current_digest = hashlib.sha256(manifest_bytes).hexdigest()
     if current_digest != checkpoint["manifest_sha256"]:
-        recovered = _recover_pending_manifest(path, checkpoint, key)
-        if recovered is None:
-            raise RuntimeError(
-                "The authenticated protection manifest does not match its generation checkpoint. A rollback or snapshot-store modification was detected."
-            )
-        data = recovered
-    else:
-        if data.get("generation") != checkpoint["generation"]:
-            raise RuntimeError(
-                "The authenticated protection manifest generation does not match its checkpoint."
-            )
-        if pending_path.is_symlink():
-            raise RuntimeError("The pending protection manifest cannot be a symbolic link.")
-        if pending_path.exists():
-            pending_path.unlink()
+        raise RuntimeError("The authenticated protection manifest does not match its checkpoint; recovery is required.")
+    if data.get("generation") != checkpoint["generation"]:
+        raise RuntimeError("The authenticated protection manifest generation does not match its checkpoint.")
 
     _manifest_untrusted_tasks(data)
     return data
@@ -518,7 +682,7 @@ def _write_state(
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
     seal_task_ids: set[str] | None = None,
-) -> None:
+) -> int | None:
     path = _state_path(project, storage_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.parent.is_symlink() or path.is_symlink():
@@ -557,6 +721,13 @@ def _write_state(
         baseline_replaced.difference_update(requested_seals)
         state_to_write["format_version"] = 2
         state_to_write["generation"] = generation
+        last_commit = state_to_write.get("last_commit")
+        if last_commit is not None:
+            if not isinstance(last_commit, dict):
+                raise RuntimeError("The protection last_commit record has an invalid format.")
+            last_commit = dict(last_commit)
+            last_commit["generation"] = generation
+            state_to_write["last_commit"] = last_commit
         state_to_write["untrusted_tasks"] = sorted(untrusted.intersection(task_ids))
         state_to_write["baseline_replaced_tasks"] = sorted(
             baseline_replaced.intersection(untrusted).intersection(task_ids)
@@ -593,6 +764,9 @@ def _write_state(
                 os.fsync(temporary.fileno())
             os.replace(temporary_name, pending_path)
             temporary_name = None
+            # The pending manifest must be durable before its external checkpoint
+            # can advance, even when the two locations are on different filesystems.
+            _fsync_directory(path.parent)
             _write_generation_checkpoint(
                 integrity_key_file, key, generation,
                 hashlib.sha256(manifest_bytes).hexdigest(),
@@ -613,6 +787,323 @@ def _write_state(
     finally:
         if temporary_name and os.path.exists(temporary_name):
             os.unlink(temporary_name)
+    return generation if integrity_key_file is not None else None
+
+
+def _install_marker_path(key_file: Path | str) -> Path:
+    return Path(str(Path(key_file).expanduser()) + ".install")
+
+
+def _marker_signing_bytes(marker: dict[str, Any]) -> bytes:
+    payload = {key: value for key, value in marker.items() if key != "marker_hmac"}
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _write_install_marker(
+    marker_path: Path,
+    marker: dict[str, Any],
+    key: bytes | None,
+    *,
+    no_replace: bool = False,
+) -> None:
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    if marker_path.is_symlink():
+        raise RuntimeError("The protection install marker cannot be a symbolic link.")
+    payload = dict(marker)
+    if key is not None:
+        payload["marker_hmac"] = hmac.new(
+            key, _marker_signing_bytes(payload), hashlib.sha256
+        ).hexdigest()
+    else:
+        payload["marker_hmac"] = None
+    marker["marker_hmac"] = payload["marker_hmac"]
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    temporary_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=marker_path.parent,
+            prefix=".install-", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_name = temporary.name
+            temporary.write(raw)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        if no_replace:
+            try:
+                os.link(temporary_name, marker_path)
+            except FileExistsError:
+                raise RuntimeError("The protection install marker already exists.")
+            except OSError as exc:
+                raise RuntimeError("Atomic no-overwrite marker installation is unavailable.") from exc
+            os.unlink(temporary_name)
+            temporary_name = None
+        else:
+            os.replace(temporary_name, marker_path)
+            temporary_name = None
+        if os.name == "posix":
+            os.chmod(marker_path, 0o600)
+        _fsync_directory(marker_path.parent)
+    finally:
+        if temporary_name and os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+
+
+def _read_install_marker(marker_path: Path) -> dict[str, Any]:
+    if marker_path.is_symlink():
+        raise RuntimeError("The protection install marker cannot be a symbolic link.")
+    if not marker_path.is_file():
+        raise RuntimeError("The protection install marker is missing.")
+    try:
+        data = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The protection install marker is unreadable.") from exc
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != 1
+        or data.get("state") not in {"IN_PROGRESS", "COMPLETE"}
+        or not isinstance(data.get("install_id"), str)
+        or not data.get("install_id")
+        or not isinstance(data.get("key_temp_name"), str)
+        or Path(data["key_temp_name"]).name != data["key_temp_name"]
+        or data["key_temp_name"] in {"", ".", ".."}
+    ):
+        raise RuntimeError("The protection install marker has an invalid format.")
+    return data
+
+
+def _verify_install_marker(marker: dict[str, Any], key: bytes) -> None:
+    fingerprint = hashlib.sha256(key).hexdigest()
+    if marker.get("key_fingerprint") != fingerprint:
+        raise RuntimeError("Protection key fingerprint does not match the install marker.")
+    signature = marker.get("marker_hmac")
+    if not isinstance(signature, str):
+        raise RuntimeError("Protection install marker authentication is missing.")
+    expected = hmac.new(key, _marker_signing_bytes(marker), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise RuntimeError("Protection install marker integrity check failed.")
+
+
+def _read_legacy_manifest_for_bootstrap(
+    manifest_path: Path,
+    checkpoint_path: Path,
+) -> dict[str, Any]:
+    if checkpoint_path.exists():
+        raise RuntimeError("protection_state_lost: checkpoint exists without an authenticated install marker.")
+    if not manifest_path.exists():
+        return {"tasks": {}}
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise RuntimeError("The legacy protection manifest is not a regular file.")
+    try:
+        state = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The legacy protection manifest is unreadable.") from exc
+    if not isinstance(state, dict) or not isinstance(state.get("tasks", {}), dict):
+        raise RuntimeError("The legacy protection manifest has an invalid format.")
+    if state.get("integrity") is not None:
+        raise RuntimeError("protection_state_lost: authenticated manifest has no install marker/checkpoint.")
+    state["_planguard_legacy_unsealed"] = True
+    state["untrusted_tasks"] = sorted(str(task_id) for task_id in state.get("tasks", {}))
+    return state
+
+
+def ensure_protection_install(
+    project: Path,
+    storage_dir: Path | str | None,
+    integrity_key_file: Path | str,
+) -> dict[str, Any]:
+    """Bootstrap or verify the authenticated protection installation.
+
+    Callers must hold the project's exclusive lock. The marker is written
+    before a new key is installed, and a key is never silently replaced.
+    """
+    project = project.resolve()
+    key_path = Path(integrity_key_file).expanduser()
+    if not key_path.is_absolute():
+        raise ValueError("The protection integrity key path must be absolute.")
+    marker_path = _install_marker_path(key_path)
+    checkpoint_path = _generation_checkpoint_path(key_path)
+    manifest_path = _state_path(project, storage_dir)
+    pending_path = manifest_path.with_name(".protected.pending")
+    key_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if key_path.parent.is_symlink() or key_path.is_symlink():
+        raise RuntimeError("Protection key path cannot contain symbolic links.")
+    if os.name == "posix":
+        os.chmod(key_path.parent, 0o700)
+
+    if marker_path.exists():
+        marker = _read_install_marker(marker_path)
+    else:
+        # Legacy authenticated installations can be adopted only after their
+        # existing key, manifest and checkpoint have independently verified.
+        if key_path.exists() and checkpoint_path.exists() and manifest_path.exists():
+            key = _get_integrity_key(project, storage_dir, key_path, create=False)
+            resolve_pending_write_state(project, storage_dir, key_path)
+            state = _load_state(project, storage_dir, key_path)
+            marker = {
+                "schema": 1, "state": "COMPLETE", "install_id": uuid.uuid4().hex,
+                "key_temp_name": ".key-install-" + uuid.uuid4().hex + ".tmp",
+                "key_fingerprint": hashlib.sha256(key).hexdigest(),
+                "created_at": str(int(__import__("time").time())),
+            }
+            _write_install_marker(marker_path, marker, key, no_replace=True)
+            _fsync_directory(marker_path.parent)
+            return state
+        if checkpoint_path.exists() and not key_path.exists():
+            raise RuntimeError("protection_state_lost: integrity key is missing while checkpoint exists.")
+        if key_path.exists() and not checkpoint_path.exists() and not manifest_path.exists():
+            raise RuntimeError("protection_state_lost: integrity key exists without its installation marker or state.")
+        if manifest_path.exists():
+            initial_state = _read_legacy_manifest_for_bootstrap(manifest_path, checkpoint_path)
+        else:
+            initial_state = {"tasks": {}}
+        install_id = uuid.uuid4().hex
+        marker = {
+            "schema": 1,
+            "state": "IN_PROGRESS",
+            "install_id": install_id,
+            "key_temp_name": ".key-install-" + install_id + ".tmp",
+            "key_fingerprint": None,
+            "created_at": str(int(__import__("time").time())),
+        }
+        if key_path.exists():
+            existing_key = _get_integrity_key(project, storage_dir, key_path, create=False)
+            marker["key_fingerprint"] = hashlib.sha256(existing_key).hexdigest()
+            _write_install_marker(marker_path, marker, existing_key, no_replace=True)
+        else:
+            _write_install_marker(marker_path, marker, None, no_replace=True)
+    if marker["state"] == "COMPLETE":
+        key = _get_integrity_key(project, storage_dir, key_path, create=False)
+        _verify_install_marker(marker, key)
+        resolve_pending_write_state(project, storage_dir, key_path)
+        checkpoint = _read_generation_checkpoint(key_path, key)
+        if checkpoint is None or not manifest_path.is_file():
+            raise RuntimeError("protection_state_lost: completed install is missing authenticated state.")
+        state = _load_state(project, storage_dir, key_path)
+        raw_manifest = manifest_path.read_bytes()
+        if (
+            state.get("generation") != checkpoint["generation"]
+            or hashlib.sha256(raw_manifest).hexdigest() != checkpoint["manifest_sha256"]
+        ):
+            raise RuntimeError("Protection manifest and checkpoint disagree.")
+        _fsync_directory(marker_path.parent)
+        return state
+    if marker["state"] != "IN_PROGRESS":
+        raise RuntimeError("Protection install marker has an unsupported state.")
+
+    temp_key_path = key_path.parent / marker["key_temp_name"]
+    if marker.get("key_fingerprint") is None:
+        if key_path.exists():
+            raise RuntimeError("recovery_blocked: permanent key exists without marker registration.")
+        if temp_key_path.exists():
+            if temp_key_path.is_symlink() or not temp_key_path.is_file():
+                raise RuntimeError("recovery_blocked: temporary key is not a regular file.")
+            key = temp_key_path.read_bytes()
+            if len(key) != 32:
+                raise RuntimeError("recovery_blocked: temporary key has an invalid length.")
+        else:
+            key = secrets.token_bytes(32)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            descriptor = os.open(temp_key_path, flags, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(key)
+                stream.flush()
+                os.fsync(stream.fileno())
+            _fsync_directory(key_path.parent)
+        marker["key_fingerprint"] = hashlib.sha256(key).hexdigest()
+        _write_install_marker(marker_path, marker, key)
+    else:
+        if temp_key_path.is_symlink() or key_path.is_symlink():
+            raise RuntimeError("recovery_blocked: key path is a symbolic link.")
+        if key_path.exists():
+            key = _get_integrity_key(project, storage_dir, key_path, create=False)
+        elif temp_key_path.exists() and temp_key_path.is_file():
+            key = temp_key_path.read_bytes()
+            if len(key) != 32:
+                raise RuntimeError("recovery_blocked: temporary key has an invalid length.")
+        else:
+            raise RuntimeError("recovery_blocked: registered protection key is missing.")
+        _verify_install_marker(marker, key)
+
+    _verify_install_marker(marker, key)
+    if temp_key_path.exists():
+        if key_path.exists():
+            if not hmac.compare_digest(temp_key_path.read_bytes(), key_path.read_bytes()):
+                raise RuntimeError("recovery_blocked: temporary and permanent keys disagree.")
+            temp_key_path.unlink()
+        else:
+            try:
+                os.link(temp_key_path, key_path)
+                temp_key_path.unlink()
+            except FileExistsError:
+                existing = _get_integrity_key(project, storage_dir, key_path, create=False)
+                if not hmac.compare_digest(existing, key):
+                    raise RuntimeError("recovery_blocked: another key won bootstrap installation.")
+                temp_key_path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise RuntimeError("recovery_blocked: no safe no-overwrite key installation is available.") from exc
+        if os.name == "posix":
+            os.chmod(key_path, 0o600)
+        _fsync_directory(key_path.parent)
+
+    key = _get_integrity_key(project, storage_dir, key_path, create=False)
+    _verify_install_marker(marker, key)
+    resolve_pending_write_state(project, storage_dir, key_path)
+
+    if manifest_path.is_file() and checkpoint_path.exists():
+        state = _load_state(project, storage_dir, key_path)
+    elif checkpoint_path.exists() and not manifest_path.exists():
+        checkpoint = _read_generation_checkpoint(key_path, key)
+        recovered = _recover_pending_manifest(manifest_path, checkpoint, key) if checkpoint else None
+        if recovered is None:
+            raise RuntimeError("recovery_blocked: authenticated manifest is missing and pending is invalid.")
+        state = recovered
+    elif not checkpoint_path.exists() and not manifest_path.exists() and pending_path.is_file():
+        pending_bytes = pending_path.read_bytes()
+        pending_state = json.loads(pending_bytes.decode("utf-8"))
+        if (
+            pending_state.get("generation") != 1
+            or pending_state.get("last_commit", {}).get("kind") != "genesis"
+        ):
+            raise RuntimeError("recovery_blocked: bootstrap pending is not a generation-1 genesis.")
+        _verify_manifest_signature(pending_state, key)
+        _write_generation_checkpoint(
+            key_path, key, 1, hashlib.sha256(pending_bytes).hexdigest()
+        )
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        state = _load_state(project, storage_dir, key_path)
+    else:
+        # An unexpected pending file must never be overwritten during bootstrap.
+        if pending_path.exists() or pending_path.is_symlink():
+            raise RuntimeError("recovery_blocked: unexpected bootstrap pending state.")
+        # A first install or an upgrade from an unsigned legacy manifest.
+        if manifest_path.exists():
+            state = _read_legacy_manifest_for_bootstrap(manifest_path, checkpoint_path)
+        else:
+            state = {"tasks": {}}
+        state["last_commit"] = {
+            "kind": "genesis", "txn_id": None, "generation": None,
+            "generation_before": None, "plan_sha256_before": None,
+            "plan_sha256_after": None,
+        }
+        _write_state(project, state, storage_dir, key_path)
+        state = _load_state(project, storage_dir, key_path)
+
+    checkpoint = _read_generation_checkpoint(key_path, key)
+    if checkpoint is None or not manifest_path.is_file():
+        raise RuntimeError("recovery_blocked: bootstrap did not produce an authenticated manifest.")
+    manifest_bytes = manifest_path.read_bytes()
+    if (
+        state.get("generation") != checkpoint["generation"]
+        or hashlib.sha256(manifest_bytes).hexdigest() != checkpoint["manifest_sha256"]
+    ):
+        raise RuntimeError("recovery_blocked: bootstrap manifest/checkpoint mismatch.")
+    marker["state"] = "COMPLETE"
+    _write_install_marker(marker_path, marker, key)
+    _fsync_directory(marker_path.parent)
+    return state
 
 
 def _sha256(path: Path) -> str:
@@ -644,12 +1135,16 @@ def _walk_directory(root: Path, project: Path):
             yield file_path, "symlink" if file_path.is_symlink() else "file"
 
 
-def create_task_snapshot(
+def build_task_snapshot(
     project: Path, task: dict[str, Any],
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
 ) -> dict[str, Any] | None:
-    """Snapshot all declared files/folders for a task before marking it completed."""
+    """Build immutable snapshot files without activating a manifest entry.
+
+    The returned record is safe to add to a transaction's candidate manifest.
+    A crash before that manifest is committed leaves only an inactive artifact.
+    """
     project = project.resolve()
     declared = list(dict.fromkeys(task.get("files") or []))
     if not declared:
@@ -671,12 +1166,14 @@ def create_task_snapshot(
     if missing:
         raise FileNotFoundError("Cannot complete this task; required paths are missing: " + ", ".join(missing))
 
-    snapshot_id = uuid.uuid4().hex[:12]
+    snapshot_id = uuid.uuid4().hex
     safe_task_id = "".join(ch if ch.isalnum() else "_" for ch in str(task.get("id", "task")))
     storage_root = _storage_root(project, storage_dir)
     snapshot_rel = f"snapshots/{safe_task_id}/{snapshot_id}"
     snapshot_root = storage_root / snapshot_rel
     data_root = snapshot_root / "files"
+    # Create a unique root; never merge into or overwrite a prior snapshot.
+    snapshot_root.mkdir(parents=True, exist_ok=False)
     entries: dict[str, dict[str, str]] = {}
 
     for target, relative in targets:
@@ -694,8 +1191,11 @@ def create_task_snapshot(
                 backup_rel = rel
                 destination = data_root / Path(backup_rel)
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.exists() or destination.is_symlink():
+                    raise FileExistsError("Snapshot destination already exists: " + str(destination))
                 source_hash = _sha256(source)
                 shutil.copy2(source, destination)
+                _fsync_file(destination)
                 backup_hash = _sha256(destination)
                 if source_hash != backup_hash:
                     raise RuntimeError("A protected file changed while its snapshot was being created: " + rel)
@@ -703,18 +1203,145 @@ def create_task_snapshot(
                 entry["backup"] = (Path("files") / Path(backup_rel)).as_posix()
             entries[rel] = entry
 
-    state = _load_state(project, storage_dir, integrity_key_file)
-    state["tasks"][str(task["id"])] = {
+    # Persist every newly created directory bottom-up before a manifest can
+    # reference this snapshot. On Windows this is best-effort (directory
+    # handles cannot be fsynced portably).
+    directories = [p for p in snapshot_root.rglob("*") if p.is_dir()]
+    for directory in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+        _fsync_directory(directory)
+    _fsync_directory(snapshot_root)
+    task_root = snapshot_root.parent
+    _fsync_directory(task_root)
+    _fsync_directory(storage_root / "snapshots")
+    _fsync_directory(storage_root)
+
+    return {
         "title": str(task.get("title") or ""),
         "paths": declared,
         "snapshot": snapshot_rel,
         "entries": [entries[key] for key in sorted(entries)],
     }
+
+
+def create_task_snapshot(
+    project: Path, task: dict[str, Any],
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """Create a snapshot and immediately activate it (legacy single-operation API)."""
+    snapshot = build_task_snapshot(
+        project, task, storage_dir=storage_dir,
+        integrity_key_file=integrity_key_file,
+    )
+    if snapshot is None:
+        return None
+    state = _load_state(project, storage_dir, integrity_key_file)
+    state["tasks"][str(task["id"])] = snapshot
     _write_state(
         project, state, storage_dir, integrity_key_file,
         seal_task_ids={str(task["id"])} if integrity_key_file is not None else None,
     )
-    return state["tasks"][str(task["id"])]
+    return snapshot
+
+
+def remove_task_protection_from_state(state: dict[str, Any], task_id: str) -> dict[str, Any]:
+    """Return a logical manifest with one task no longer active; retain its files."""
+    result = json.loads(json.dumps(state))
+    task_key = str(task_id)
+    if not result.get("_planguard_legacy_unsealed"):
+        untrusted_before = _manifest_untrusted_tasks(result)
+        baseline_replaced_before = _manifest_baseline_replaced_tasks(result)
+        result["untrusted_tasks"] = sorted(untrusted_before.difference({task_key}))
+        result["baseline_replaced_tasks"] = sorted(
+            baseline_replaced_before.difference({task_key})
+        )
+    result.get("tasks", {}).pop(task_key, None)
+    return result
+
+
+def stage_remove_task_protection(state: dict[str, Any], task_id: str) -> dict[str, Any]:
+    """Transaction-friendly alias for the pure manifest transformation."""
+    return remove_task_protection_from_state(state, task_id)
+
+
+def stage_protection_state(
+    project: Path,
+    snapshots: dict[str, dict[str, Any]],
+    reopened_task_ids: set[str] | None = None,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+) -> dict[str, Any]:
+    """Build a complete candidate manifest without changing the active manifest."""
+    state = _load_state(project, storage_dir, integrity_key_file)
+    candidate = json.loads(json.dumps(state))
+    for task_id in sorted(str(item) for item in (reopened_task_ids or set())):
+        candidate = remove_task_protection_from_state(candidate, task_id)
+    for task_id, snapshot in snapshots.items():
+        candidate.setdefault("tasks", {})[str(task_id)] = snapshot
+    return candidate
+
+
+def commit_protection_state(
+    project: Path,
+    logical_state: dict[str, Any],
+    *,
+    txn_id: str,
+    generation_before: int,
+    plan_sha256_before: str,
+    plan_sha256_after: str,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str,
+    seal_task_ids: set[str] | None = None,
+) -> int:
+    """Commit one complete protection state and authenticate its transaction."""
+    state = json.loads(json.dumps(logical_state))
+    state["last_commit"] = {
+        "kind": "commit",
+        "txn_id": str(txn_id),
+        "generation": None,
+        "generation_before": int(generation_before),
+        "plan_sha256_before": plan_sha256_before,
+        "plan_sha256_after": plan_sha256_after,
+    }
+    generation = _write_state(
+        project, state, storage_dir, integrity_key_file,
+        seal_task_ids=seal_task_ids,
+    )
+    if generation is None:
+        raise RuntimeError("Transactional protection commits require an external integrity key.")
+    return generation
+
+
+def restore_protection_state(
+    project: Path,
+    logical_state: dict[str, Any],
+    *,
+    txn_id: str,
+    plan_sha256_before: str,
+    plan_sha256_after: str,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str,
+) -> int:
+    """Restore a logical manifest with a new monotonic compensating generation."""
+    key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+    checkpoint = _read_generation_checkpoint(integrity_key_file, key)
+    if checkpoint is None:
+        raise RuntimeError("Cannot compensate protection state without an authenticated checkpoint.")
+    state = json.loads(json.dumps(logical_state))
+    # Keep the prior authentication marker so _write_state can prove this is
+    # an authenticated state transition; it replaces the signature below.
+    state["last_commit"] = {
+        "kind": "compensating",
+        "txn_id": str(txn_id),
+        "generation": None,
+        "generation_before": int(checkpoint["generation"]),
+        "plan_sha256_before": plan_sha256_before,
+        "plan_sha256_after": plan_sha256_after,
+    }
+    generation = _write_state(project, state, storage_dir, integrity_key_file)
+    if generation is None:
+        raise RuntimeError("Compensating protection commits require an external integrity key.")
+    return generation
 
 
 def ensure_task_snapshots(
@@ -722,27 +1349,17 @@ def ensure_task_snapshots(
     storage_dir: Path | str | None = None,
     integrity_key_file: Path | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Check completed tasks for a trusted baseline without silently creating one."""
+    """Read-only check for completed-task baselines.
+
+    Manifest changes (stale entry removal, trust changes and new baselines)
+    belong to the transaction Service Layer, never to validation.
+    """
     state = _load_state(project, storage_dir, integrity_key_file)
     saved_tasks = state.get("tasks", {})
-    done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
-    stale_ids = [str(task_id) for task_id in saved_tasks if str(task_id) not in done_ids]
-    if stale_ids:
-        if not state.get("_planguard_legacy_unsealed"):
-            untrusted_before = _manifest_untrusted_tasks(state)
-            baseline_replaced_before = _manifest_baseline_replaced_tasks(state)
-            state["untrusted_tasks"] = sorted(untrusted_before.difference(stale_ids))
-            state["baseline_replaced_tasks"] = sorted(
-                baseline_replaced_before.difference(stale_ids)
-            )
-        for task_id in stale_ids:
-            saved_tasks.pop(task_id, None)
-        _write_state(project, state, storage_dir, integrity_key_file)
-
     untrusted_tasks = _manifest_untrusted_tasks(state)
     baseline_replaced_tasks = _manifest_baseline_replaced_tasks(state)
+    done_ids = {str(task.get("id")) for task in tasks if task.get("done")}
     issues: list[dict[str, Any]] = []
-    state_changed = False
 
     for task in tasks:
         if not task.get("done"):
@@ -797,19 +1414,25 @@ def ensure_task_snapshots(
         ):
             continue
 
-        # A changed completed-task definition must never silently turn the
-        # current workspace into a newly trusted baseline. Keep the old
-        # snapshot for forensics, mark this task untrusted, and require an
-        # explicit reopen -> complete action to establish a new baseline.
-        untrusted_tasks.add(task_id)
-        baseline_replaced_tasks.add(task_id)
-        state_changed = True
+        issues.append({
+            "level": "warning",
+            "code": (
+                "protection_baseline_replaced"
+                if task_id in baseline_replaced_tasks
+                else "protection_manifest_untrusted"
+            ),
+            "message": "Completed task definition differs from its stored protection baseline.",
+            "file": declared[0],
+            "missing_paths": [],
+            "task_id": task_id,
+            "task_title": title,
+            "restore_available": False,
+            "kind": "manifest",
+        })
 
-    if state_changed:
-        state["untrusted_tasks"] = sorted(untrusted_tasks)
-        state["baseline_replaced_tasks"] = sorted(baseline_replaced_tasks)
-        _write_state(project, state, storage_dir, integrity_key_file)
-
+    # Entries for tasks no longer completed are intentionally left untouched
+    # here; the save-plan transaction removes them together with the plan edit.
+    _ = done_ids
     return issues
 
 

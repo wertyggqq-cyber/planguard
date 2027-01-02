@@ -19,9 +19,7 @@ from .cli import (
 from .parser import PlanParser
 from .project_lock import ProjectLock
 from .protection import (
-    create_task_snapshot,
     ensure_task_snapshots,
-    remove_task_protection,
     restore_protected_path,
     validate_protected_paths,
 )

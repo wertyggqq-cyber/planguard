@@ -652,6 +652,7 @@ def _write_install_marker(
         ).hexdigest()
     else:
         payload["marker_hmac"] = None
+    marker["marker_hmac"] = payload["marker_hmac"]
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     temporary_name = None
     try:
@@ -903,6 +904,9 @@ def ensure_protection_install(
         _fsync_directory(manifest_path.parent)
         state = _load_state(project, storage_dir, key_path)
     else:
+        # An unexpected pending file must never be overwritten during bootstrap.
+        if pending_path.exists() or pending_path.is_symlink():
+            raise RuntimeError("recovery_blocked: unexpected bootstrap pending state.")
         # A first install or an upgrade from an unsigned legacy manifest.
         if manifest_path.exists():
             state = _read_legacy_manifest_for_bootstrap(manifest_path, checkpoint_path)

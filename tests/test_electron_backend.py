@@ -611,8 +611,10 @@ def test_dispatch_serializes_project_requests_with_project_lock(tmp_path, monkey
 
 
 def test_transactional_save_commits_plan_and_protection_once(tmp_path):
-    import json
-    from planguard.protection import _load_state, _read_generation_checkpoint
+    from pathlib import Path
+    from planguard.protection import (
+        _get_integrity_key, _load_state, _read_generation_checkpoint,
+    )
 
     project = tmp_path / "project"
     project.mkdir()
@@ -647,9 +649,20 @@ def test_transactional_save_commits_plan_and_protection_once(tmp_path):
     assert not (storage / ".planguard-transaction.json").exists()
 
     state = _load_state(project, storage, key_file)
-    checkpoint = _read_generation_checkpoint(key_file, key_file.read_bytes())
-    # _read_generation_checkpoint requires key bytes, not a path.
-    assert checkpoint is None or isinstance(checkpoint, dict)
+    key = _get_integrity_key(project, storage, key_file, create=False)
+    checkpoint = _read_generation_checkpoint(key_file, key)
+    assert checkpoint is not None
+    assert state["generation"] == checkpoint["generation"] == 2
+    assert state["last_commit"]["kind"] == "commit"
+    assert state["last_commit"]["generation"] == 2
+    assert state["last_commit"]["generation_before"] == 1
+    assert state["last_commit"]["plan_sha256_after"] == __import__("hashlib").sha256(
+        plan.read_bytes()
+    ).hexdigest()
+    task = state["tasks"]["1.1"]
+    snapshot_root = storage / task["snapshot"]
+    assert snapshot_root.is_dir()
+    assert (snapshot_root / "files" / "src" / "app.py").read_text(encoding="utf-8") == "original"
 
 
 def test_validate_is_read_only_for_authenticated_protection_generation(tmp_path):

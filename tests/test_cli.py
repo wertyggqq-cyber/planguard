@@ -284,3 +284,36 @@ def test_git_scan_excludes_internal_planguard_metadata(tmp_path, monkeypatch):
 
     entries = cli.get_git_change_entries(tmp_path)
     assert {item["path"] for item in entries} == {"src/new.py"}
+
+
+def test_local_scan_excludes_transaction_plan_artifacts(tmp_path):
+    plan = tmp_path / "PLAN.txt"
+    plan.write_text("# Plan\n", encoding="utf-8")
+    (tmp_path / "src.py").write_text("print('ok')", encoding="utf-8")
+    (tmp_path / ".planguard-plan-deadbeef.bak").write_text("old plan", encoding="utf-8")
+    (tmp_path / ".planguard-plan-deadbeef.tmp").write_text("new plan", encoding="utf-8")
+    entries = cli.get_local_entries(tmp_path, plan)
+    paths = {item["path"] for item in entries}
+    assert paths == {"src.py"}
+
+
+def test_git_scan_excludes_transaction_artifacts(tmp_path, monkeypatch):
+    outputs = {
+        "status": (
+            "?? .planguard-plan-deadbeef.bak\0"
+            "?? src/new.py\0"
+            " M docs/.planguard-plan-temp\0"
+        ),
+        "tracked": "src/old.py\0",
+    }
+
+    def fake_git_output(args, _root):
+        if args[:2] == ["status", "--porcelain=v1"]:
+            return outputs["status"]
+        if args[:2] == ["ls-files", "-z"]:
+            return outputs["tracked"]
+        raise AssertionError("Unexpected Git command: " + " ".join(args))
+
+    monkeypatch.setattr(cli, "_git_output", fake_git_output)
+    entries = cli.get_git_change_entries(tmp_path)
+    assert {item["path"] for item in entries} == {"src/new.py"}

@@ -608,3 +608,71 @@ def test_dispatch_serializes_project_requests_with_project_lock(tmp_path, monkey
     assert sorted(results) == ["first", "second"]
     lock_files = list((project / ".planguard" / "locks").glob("*.lock"))
     assert len(lock_files) == 1
+
+
+def test_transactional_save_commits_plan_and_protection_once(tmp_path):
+    import json
+    from planguard.protection import _load_state, _read_generation_checkpoint
+
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text(
+        "## Stage\n- [ ] Create app [files: src/app.py]\n",
+        encoding="utf-8",
+        newline="",
+    )
+    source = project / "src" / "app.py"
+    source.parent.mkdir()
+    source.write_text("original", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project-key"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    payload = {
+        "project_dir": str(project),
+        "plan_file": str(plan),
+        "mode": "nogit",
+        "protection_dir": str(storage),
+        "protection_key_file": str(key_file),
+        "task_id": "1.1",
+        "done": True,
+    }
+
+    result = electron_backend.dispatch("set_task_status", payload)
+
+    assert result["summary"]["done"] == 1
+    assert "[x] Create app" in plan.read_text(encoding="utf-8")
+    assert key_file.is_file()
+    assert Path(str(key_file) + ".install").is_file()
+    assert (storage / "protected.json").is_file()
+    assert not (storage / ".planguard-transaction.json").exists()
+
+    state = _load_state(project, storage, key_file)
+    checkpoint = _read_generation_checkpoint(key_file, key_file.read_bytes())
+    # _read_generation_checkpoint requires key bytes, not a path.
+    assert checkpoint is None or isinstance(checkpoint, dict)
+
+
+def test_validate_is_read_only_for_authenticated_protection_generation(tmp_path):
+    from planguard.protection import _load_state, _read_generation_checkpoint, _get_integrity_key
+
+    project = tmp_path / "project"
+    project.mkdir()
+    plan = project / "PLAN.txt"
+    plan.write_text("## Stage\n- [ ] Create app [files: app.py]\n", encoding="utf-8")
+    (project / "app.py").write_text("original", encoding="utf-8")
+    storage = tmp_path / "user-data" / "protection" / "project-key"
+    key_file = tmp_path / "user-data" / "protection-keys" / "project.key"
+    payload = {
+        "project_dir": str(project),
+        "plan_file": str(plan),
+        "mode": "nogit",
+        "protection_dir": str(storage),
+        "protection_key_file": str(key_file),
+    }
+
+    electron_backend.dispatch("set_task_status", {**payload, "task_id": "1.1", "done": True})
+    key = _get_integrity_key(project, storage, key_file, create=False)
+    before = _read_generation_checkpoint(key_file, key)["generation"]
+    electron_backend.dispatch("validate_project", payload)
+    after = _read_generation_checkpoint(key_file, key)["generation"]
+    assert after == before

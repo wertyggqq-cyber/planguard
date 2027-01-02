@@ -434,9 +434,14 @@ def _load_state(
                     if "integrity key is missing" in str(exc):
                         return {"tasks": {}}
                     raise
-                # A key without either a manifest or a generation checkpoint is an
-                # interrupted first write. No authenticated snapshot was committed.
-                Path(integrity_key_file).unlink(missing_ok=True)
+                # Never delete a key during passive loading. A caller holding
+                # the project lock must complete or reject bootstrap explicitly.
+                marker_path = _install_marker_path(integrity_key_file)
+                if marker_path.exists():
+                    marker = _read_install_marker(marker_path)
+                    if marker.get("state") == "COMPLETE":
+                        raise RuntimeError("protection_state_lost: completed install has no manifest/checkpoint.")
+                    raise RuntimeError("Protection bootstrap recovery is required before loading state.")
                 return {"tasks": {}}
         else:
             return {"tasks": {}}
@@ -805,10 +810,10 @@ def ensure_protection_install(
     if marker["state"] == "COMPLETE":
         key = _get_integrity_key(project, storage_dir, key_path, create=False)
         _verify_install_marker(marker, key)
-        state = _load_state(project, storage_dir, key_path)
         checkpoint = _read_generation_checkpoint(key_path, key)
         if checkpoint is None or not manifest_path.is_file():
             raise RuntimeError("protection_state_lost: completed install is missing authenticated state.")
+        state = _load_state(project, storage_dir, key_path)
         raw_manifest = manifest_path.read_bytes()
         if (
             state.get("generation") != checkpoint["generation"]

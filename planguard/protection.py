@@ -783,6 +783,85 @@ def stage_remove_task_protection(state: dict[str, Any], task_id: str) -> dict[st
     return remove_task_protection_from_state(state, task_id)
 
 
+def stage_protection_state(
+    project: Path,
+    snapshots: dict[str, dict[str, Any]],
+    reopened_task_ids: set[str] | None = None,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+) -> dict[str, Any]:
+    """Build a complete candidate manifest without changing the active manifest."""
+    state = _load_state(project, storage_dir, integrity_key_file)
+    candidate = json.loads(json.dumps(state))
+    for task_id in sorted(str(item) for item in (reopened_task_ids or set())):
+        candidate = remove_task_protection_from_state(candidate, task_id)
+    for task_id, snapshot in snapshots.items():
+        candidate.setdefault("tasks", {})[str(task_id)] = snapshot
+    return candidate
+
+
+def commit_protection_state(
+    project: Path,
+    logical_state: dict[str, Any],
+    *,
+    txn_id: str,
+    generation_before: int,
+    plan_sha256_before: str,
+    plan_sha256_after: str,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str,
+    seal_task_ids: set[str] | None = None,
+) -> int:
+    """Commit one complete protection state and authenticate its transaction."""
+    state = json.loads(json.dumps(logical_state))
+    state["last_commit"] = {
+        "kind": "commit",
+        "txn_id": str(txn_id),
+        "generation": None,
+        "generation_before": int(generation_before),
+        "plan_sha256_before": plan_sha256_before,
+        "plan_sha256_after": plan_sha256_after,
+    }
+    generation = _write_state(
+        project, state, storage_dir, integrity_key_file,
+        seal_task_ids=seal_task_ids,
+    )
+    if generation is None:
+        raise RuntimeError("Transactional protection commits require an external integrity key.")
+    return generation
+
+
+def restore_protection_state(
+    project: Path,
+    logical_state: dict[str, Any],
+    *,
+    txn_id: str,
+    plan_sha256_before: str,
+    plan_sha256_after: str,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str,
+) -> int:
+    """Restore a logical manifest with a new monotonic compensating generation."""
+    key = _get_integrity_key(project, storage_dir, integrity_key_file, create=False)
+    checkpoint = _read_generation_checkpoint(integrity_key_file, key)
+    if checkpoint is None:
+        raise RuntimeError("Cannot compensate protection state without an authenticated checkpoint.")
+    state = json.loads(json.dumps(logical_state))
+    state.pop("integrity", None)
+    state["last_commit"] = {
+        "kind": "compensating",
+        "txn_id": str(txn_id),
+        "generation": None,
+        "generation_before": int(checkpoint["generation"]),
+        "plan_sha256_before": plan_sha256_before,
+        "plan_sha256_after": plan_sha256_after,
+    }
+    generation = _write_state(project, state, storage_dir, integrity_key_file)
+    if generation is None:
+        raise RuntimeError("Compensating protection commits require an external integrity key.")
+    return generation
+
+
 def ensure_task_snapshots(
     project: Path, tasks: list[dict[str, Any]],
     storage_dir: Path | str | None = None,

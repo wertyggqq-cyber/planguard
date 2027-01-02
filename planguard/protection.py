@@ -475,12 +475,24 @@ def resolve_pending_write_state(
 
     # W2: checkpoint advanced and pending is its authenticated manifest.
     if (
-        pending_generation == checkpoint["generation"]
+        manifest is None
+        and pending_generation == checkpoint["generation"] == 1
         and pending_digest == checkpoint["manifest_sha256"]
-        and (
-            manifest is None
-            or manifest_generation == checkpoint["generation"] - 1
-        )
+        and pending.get("last_commit", {}).get("kind") == "genesis"
+    ):
+        marker_path = _install_marker_path(key_path)
+        marker = _read_install_marker(marker_path) if marker_path.exists() else None
+        if marker is None or marker.get("state") != "IN_PROGRESS":
+            raise RuntimeError("recovery_blocked: missing manifest is not an active genesis bootstrap.")
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        return pending
+
+    if (
+        manifest is not None
+        and pending_generation == checkpoint["generation"]
+        and pending_digest == checkpoint["manifest_sha256"]
+        and manifest_generation == checkpoint["generation"] - 1
     ):
         os.replace(pending_path, manifest_path)
         _fsync_directory(manifest_path.parent)
@@ -912,9 +924,11 @@ def ensure_protection_install(
     checkpoint_path = _generation_checkpoint_path(key_path)
     manifest_path = _state_path(project, storage_dir)
     pending_path = manifest_path.with_name(".protected.pending")
-    key_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if key_path.parent.is_symlink() or key_path.is_symlink():
         raise RuntimeError("Protection key path cannot contain symbolic links.")
+    if os.name == "posix":
+        os.chmod(key_path.parent, 0o700)
 
     if marker_path.exists():
         marker = _read_install_marker(marker_path)

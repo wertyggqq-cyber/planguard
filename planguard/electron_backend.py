@@ -241,8 +241,9 @@ def _save_plan(
 
     if not plan.is_file():
         raise FileNotFoundError("Plan file not found: " + str(plan))
-    expected_plan_sha256 = hashlib.sha256(plan.read_bytes()).hexdigest()
-    old_tasks = PlanParser().parse_file(plan)
+    old_plan_text = plan.read_text(encoding="utf-8")
+    expected_plan_sha256 = hashlib.sha256(old_plan_text.encode("utf-8")).hexdigest()
+    old_tasks = PlanParser().parse(old_plan_text)
     old_by_id = {task["id"]: task for task in old_tasks}
     authorized_baselines = {str(task_id) for task_id in (baseline_task_ids or set())}
     newly_completed = [

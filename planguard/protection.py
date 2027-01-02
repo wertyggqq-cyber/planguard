@@ -326,6 +326,155 @@ def _get_integrity_key(
     return key
 
 
+def resolve_pending_write_state(
+    project: Path,
+    storage_dir: Path | str | None = None,
+    integrity_key_file: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the internal pending/checkpoint/manifest protocol under EX lock.
+
+    This is the only function allowed to install or remove .protected.pending.
+    _load_state is intentionally passive and refuses to read while recovery is
+    needed.
+    """
+    project = project.resolve()
+    manifest_path = _state_path(project, storage_dir)
+    pending_path = manifest_path.with_name(".protected.pending")
+    if manifest_path.parent.is_symlink() or manifest_path.is_symlink() or pending_path.is_symlink():
+        raise RuntimeError("Protection state paths cannot be symbolic links.")
+    if integrity_key_file is None:
+        if pending_path.exists():
+            raise RuntimeError("recovery_blocked: pending protection state has no verification key.")
+        if manifest_path.exists():
+            return None
+        return None
+
+    key_path = Path(integrity_key_file).expanduser()
+    checkpoint_path = _generation_checkpoint_path(key_path)
+    if pending_path.exists() and not pending_path.is_file():
+        raise RuntimeError("recovery_blocked: pending protection state is not a regular file.")
+
+    key: bytes | None = None
+    checkpoint: dict[str, Any] | None = None
+    if key_path.exists():
+        key = _get_integrity_key(project, storage_dir, key_path, create=False)
+        checkpoint = _read_generation_checkpoint(key_path, key)
+    elif checkpoint_path.exists() or pending_path.exists() or manifest_path.exists():
+        # Legacy unsigned manifests may be inspected only when no key has ever
+        # been provisioned; pending writes cannot be safely resolved without it.
+        if pending_path.exists() or checkpoint_path.exists():
+            raise RuntimeError("protection_state_lost: integrity key is missing.")
+        return None
+
+    if not pending_path.exists():
+        if checkpoint_path.exists():
+            if not manifest_path.is_file() or key is None or checkpoint is None:
+                raise RuntimeError("recovery_blocked: authenticated manifest is missing.")
+            raw_manifest = manifest_path.read_bytes()
+            try:
+                current = json.loads(raw_manifest.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError("recovery_blocked: manifest is unreadable.") from exc
+            _verify_manifest_signature(current, key)
+            if (
+                current.get("generation") != checkpoint["generation"]
+                or hashlib.sha256(raw_manifest).hexdigest() != checkpoint["manifest_sha256"]
+            ):
+                raise RuntimeError("recovery_blocked: manifest does not match checkpoint.")
+            _fsync_directory(manifest_path.parent)
+            _fsync_directory(checkpoint_path.parent)
+            return current
+        return None
+
+    if key is None:
+        raise RuntimeError("recovery_blocked: pending protection state has no key.")
+    try:
+        pending_bytes = pending_path.read_bytes()
+        pending = json.loads(pending_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("recovery_blocked: pending protection state is unreadable.") from exc
+    if (
+        not isinstance(pending, dict)
+        or type(pending.get("generation")) is not int
+        or pending["generation"] < 1
+        or not isinstance(pending.get("tasks"), dict)
+    ):
+        raise RuntimeError("recovery_blocked: pending protection state has an invalid schema.")
+    _verify_manifest_signature(pending, key)
+    pending_digest = hashlib.sha256(pending_bytes).hexdigest()
+    pending_generation = pending["generation"]
+
+    if checkpoint is None:
+        marker_path = _install_marker_path(key_path)
+        marker = _read_install_marker(marker_path) if marker_path.exists() else None
+        if (
+            marker is None
+            or marker.get("state") != "IN_PROGRESS"
+            or pending_generation != 1
+            or pending.get("last_commit", {}).get("kind") != "genesis"
+        ):
+            raise RuntimeError("recovery_blocked: pending state cannot initialize a checkpoint.")
+        _write_generation_checkpoint(key_path, key, 1, pending_digest)
+        _fsync_directory(checkpoint_path.parent)
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        return pending
+
+    manifest: dict[str, Any] | None = None
+    manifest_digest: str | None = None
+    manifest_generation: int | None = None
+    if manifest_path.is_file():
+        manifest_bytes = manifest_path.read_bytes()
+        try:
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("recovery_blocked: current manifest is unreadable.") from exc
+        _verify_manifest_signature(manifest, key)
+        manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+        manifest_generation = manifest.get("generation")
+
+    # W1: the external checkpoint still identifies the old manifest. Pending
+    # is authenticated but was never committed; discard it and retain G.
+    if (
+        manifest is not None
+        and manifest_generation == checkpoint["generation"]
+        and manifest_digest == checkpoint["manifest_sha256"]
+        and pending_generation == checkpoint["generation"] + 1
+    ):
+        pending_path.unlink()
+        _fsync_directory(manifest_path.parent)
+        return manifest
+
+    # W3: the manifest already matches the checkpoint; a leftover pending
+    # file is stale. At the same generation it must be byte-identical.
+    if (
+        manifest is not None
+        and manifest_generation == checkpoint["generation"]
+        and manifest_digest == checkpoint["manifest_sha256"]
+        and pending_generation <= checkpoint["generation"]
+    ):
+        if pending_generation == checkpoint["generation"] and pending_digest != checkpoint["manifest_sha256"]:
+            raise RuntimeError("recovery_blocked: pending digest conflicts with current checkpoint.")
+        pending_path.unlink()
+        _fsync_directory(manifest_path.parent)
+        return manifest
+
+    # W2: checkpoint advanced and pending is its authenticated manifest.
+    if (
+        pending_generation == checkpoint["generation"]
+        and pending_digest == checkpoint["manifest_sha256"]
+        and (
+            manifest is None
+            or manifest_generation == checkpoint["generation"] - 1
+        )
+    ):
+        os.replace(pending_path, manifest_path)
+        _fsync_directory(manifest_path.parent)
+        return pending
+
+    raise RuntimeError("recovery_blocked: unexpected pending/manifest/checkpoint combination.")
+
+
 def _manifest_untrusted_tasks(state: dict[str, Any]) -> set[str]:
     tasks = state.get("tasks", {})
     if not isinstance(tasks, dict):

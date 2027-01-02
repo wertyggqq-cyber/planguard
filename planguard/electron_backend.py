@@ -450,6 +450,16 @@ def dispatch(method: str, payload: dict[str, Any] | None = None) -> Any:
 
     lock_path = lock_root / f"{project_id}.lock"
     with ProjectLock(lock_path):
+        plan_value = str(payload.get("plan_file") or "PLAN.txt").strip() or "PLAN.txt"
+        plan_path = Path(plan_value).expanduser()
+        if not plan_path.is_absolute():
+            plan_path = project / plan_value
+        plan_path = plan_path.resolve()
+        protection_dir = _protection_storage(payload, project)
+        integrity_key_file = _protection_integrity_key(payload, project, protection_dir)
+        TransactionManager(
+            project, plan_path, protection_dir, integrity_key_file
+        ).recover_if_needed()
         return _dispatch_unlocked(method, payload)
 
 

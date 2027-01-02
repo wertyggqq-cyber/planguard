@@ -89,7 +89,7 @@ def _open_lock_file(path: Path) -> int:
             # msvcrt byte-range locks require the byte range to exist.
             if info.st_size == 0:
                 os.lseek(fd, 0, os.SEEK_SET)
-                os.write(fd, b"\\0")
+                os.write(fd, bytes(1))
                 os.fsync(fd)
         if os.name == "posix" and stat.S_IMODE(info.st_mode) & 0o077:
             os.fchmod(fd, 0o600)

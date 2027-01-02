@@ -33,6 +33,7 @@ from .protection import (
     commit_protection_state,
     ensure_protection_install,
     restore_protection_state,
+    resolve_pending_write_state,
     stage_protection_state,
 )
 
@@ -253,8 +254,12 @@ class TransactionManager:
         """Run before every project read/write, while the project lock is held."""
         if not self.journal_path.exists() and not self.blocked_path.exists():
             marker = Path(str(self.key_file) + ".install")
+            pending = self.manifest_path.with_name(".protected.pending")
+            checkpoint = Path(str(self.key_file) + ".state")
             if marker.exists():
                 ensure_protection_install(self.project, self.storage_dir, self.key_file)
+            elif pending.exists() or checkpoint.exists() or self.manifest_path.exists():
+                resolve_pending_write_state(self.project, self.storage_dir, self.key_file)
             return
         try:
             key = self._key(create=False)
